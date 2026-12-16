@@ -1,5 +1,6 @@
 
 import streamlit as st
+import datetime as dt
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -44,27 +45,83 @@ with st.expander("How to use this dashboard"):
     st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**.\n3. Select a **Sensor / structural test scenario** to inject a synthetic sensor fault or one-side structural response.\n4. Observe the 3D model, sensor-health table and structural-health status.\n5. Review monitoring history and download the CSV reports.")
 
 # Controls
+SENSOR_IDS = ["D-L1", "D-L2", "D-L3", "D-R1", "D-R2", "D-R3", "SG-L", "SG-R", "I-L", "I-R"]
+SENSOR_UNITS = {sid: ("mm" if sid.startswith("D-") else ("µε" if sid.startswith("SG-") else "mrad")) for sid in SENSOR_IDS}
+# These are editable demonstration ranges, NOT manufacturer specifications.
+DEFAULT_DEMO_RANGES = {
+    **{sid: (0.0, 250.0) for sid in SENSOR_IDS if sid.startswith("D-")},
+    **{sid: (-10000.0, 10000.0) for sid in SENSOR_IDS if sid.startswith("SG-")},
+    **{sid: (-10.0, 10.0) for sid in SENSOR_IDS if sid.startswith("I-")},
+}
+
 with st.sidebar:
     st.title("🎛️ Simulation Controls")
     structure = st.radio("Choose Structure", ["🌉 Bridge", "🏢 Building"], index=0)
     load_pct = st.slider("Applied Load (%)", min_value=0, max_value=100, value=25, step=5)
     load = int(load_pct * 20)  # 100% demo load = 2000 N
     stiffness = st.slider("Structural Stiffness (%)", min_value=5, max_value=100, value=100, step=5)
-    test_scenario = st.selectbox(
-        "Sensor / structural test scenario",
-        [
-            "Normal operation",
-            "Single sensor spike (D-L2)",
-            "Single sensor drift (D-L2)",
-            "Localized structural defect (left side)",
-            "Localized structural defect (right side)",
-        ],
-        index=0,
-        help="Select a synthetic test case to verify whether the dashboard separates an isolated sensor fault from a corroborated one-side structural response."
+
+    st.markdown("---")
+    st.subheader("Sensor test controls")
+    test_mode = st.radio("How do you want to test?", ["Preset scenarios", "Manual sensor test"], index=0)
+    test_scenario = "Normal operation"
+    manual_sensor_id = None
+    manual_fault_type = "None"
+    manual_fault_magnitude = 50.0
+    manual_fault_direction = "Positive"
+    manual_range_min = None
+    manual_range_max = None
+    manual_exact_value_enabled = False
+    manual_exact_value = 0.0
+
+    if test_mode == "Preset scenarios":
+        test_scenario = st.selectbox(
+            "Select test scenario",
+            [
+                "Normal operation",
+                "Single sensor spike (D-L2)",
+                "Single sensor drift (D-L2)",
+                "Localized structural defect (left side)",
+                "Localized structural defect (right side)",
+            ],
+            index=0,
+            help="Preset tests distinguish an isolated sensor fault from a one-side structural response supported by multiple sensor types."
+        )
+    else:
+        manual_sensor_id = st.selectbox("Select one sensor to test", SENSOR_IDS, index=1)
+        manual_fault_type = st.selectbox(
+            "Fault to inject into this sensor",
+            ["Spike", "Gradual drift", "Stuck at zero", "Out of configured range", "Missing reading", "No fault"],
+            index=0
+        )
+        manual_fault_magnitude = st.slider("Fault magnitude (%)", 5, 200, 50, 5,
+                                           help="Used for Spike and Gradual drift. This is a software-injected test value.")
+        manual_fault_direction = st.selectbox("Fault direction", ["Positive", "Negative"], index=0)
+        default_min, default_max = DEFAULT_DEMO_RANGES[manual_sensor_id]
+        unit = SENSOR_UNITS[manual_sensor_id]
+        st.caption(f"Editable demonstration operating range for {manual_sensor_id} ({unit}). These values are not real sensor specifications.")
+        range_cols = st.columns(2)
+        with range_cols[0]:
+            manual_range_min = st.number_input("Demo minimum", value=float(default_min), step=1.0, format="%.3f")
+        with range_cols[1]:
+            manual_range_max = st.number_input("Demo maximum", value=float(default_max), step=1.0, format="%.3f")
+        if manual_range_min >= manual_range_max:
+            st.sidebar.error("Demo minimum must be smaller than demo maximum. Default range will be used for this run.")
+            manual_range_min, manual_range_max = default_min, default_max
+        manual_exact_value_enabled = st.checkbox("Enter the sensor reading manually", value=False)
+        if manual_exact_value_enabled:
+            manual_exact_value = st.number_input(
+                f"Manual measured reading ({unit})", value=0.0, step=0.1, format="%.4f",
+                help="This value replaces the selected sensor's generated reading for this test."
+            )
+
+    sensor_diagnostic_limit = st.slider(
+        "Sensor fault residual threshold (%)", min_value=5, max_value=50, value=10, step=1,
+        help="Editable diagnostic threshold for this academic simulation only; not a field alarm limit."
     )
     st.markdown("---")
-    st.caption("Stiffness slider minimum is 5% (zero stiffness means loss of structural stability and is not represented as an ordinary operating condition). At 100% stiffness, the structure is intact: applied load causes only a small normal deflection. Lower stiffness increases deflection under the same load.")
-    st.caption("The selected sensor / defect scenario changes synthetic test data only; no physical sensors are connected.")
+    st.caption("Stiffness slider minimum is 5%. Zero stiffness represents loss of structural stability and is not treated as an ordinary operating condition.")
+    st.caption("All sensor readings and injected faults are synthetic. No physical sensors are connected.")
 
 # SSBT calculation (same simple load-adjusted comparison used in notebook)
 expected = BASELINE * load / 500.0
@@ -77,7 +134,7 @@ if "history" not in st.session_state:
     st.session_state.history = []
 if "last_state" not in st.session_state:
     st.session_state.last_state = None
-state = (structure, int(load_pct), int(load), int(stiffness), test_scenario)
+state = (structure, int(load_pct), int(load), int(stiffness), test_mode, test_scenario, manual_sensor_id, manual_fault_type, manual_fault_magnitude, manual_fault_direction, manual_range_min, manual_range_max, manual_exact_value_enabled, manual_exact_value, sensor_diagnostic_limit)
 if state != st.session_state.last_state:
     st.session_state.history.append({
         "Reading": len(st.session_state.history) + 1,
@@ -273,9 +330,25 @@ def make_building():
     # A display-only response: at full stiffness sway is subtle; loss of stiffness
     # increases lateral movement strongly. Zero stiffness is excluded by the UI.
     sway_max = 0.12 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
+    local_defect_side = None
+    if test_scenario == "Localized structural defect (left side)":
+        local_defect_side = "left"
+    elif test_scenario == "Localized structural defect (right side)":
+        local_defect_side = "right"
+    local_defect_amount = 0.55 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0)) if local_defect_side else 0.0
 
     def offset(z):
         return sway_max * (z / total_h) ** 2
+
+    def local_side_shift(side_sign, z):
+        if local_defect_side is None:
+            return 0.0
+        selected_sign = -1 if local_defect_side == "left" else 1
+        if side_sign != selected_sign:
+            return 0.0
+        # A localized kink around the middle floors, used only as an illustrative visual cue.
+        zone = np.exp(-((float(z) - 24.0) / 5.0) ** 2)
+        return selected_sign * local_defect_amount * zone
 
     def add_line(xs, ys, zs, color, width=4):
         fig.add_trace(go.Scatter3d(x=xs, y=ys, z=zs, mode="lines",
@@ -301,9 +374,11 @@ def make_building():
         mid = (z0+z1)/2
         half = next((w/2 for a,b,w in tiers if a <= mid < b), 1.6)
         dx0, dx1 = offset(z0), offset(z1)
-        # Slab as a sheared quadrilateral mesh (front and rear edges follow sway).
-        corners_x = [dx0-half, dx0+half, dx0+half, dx0-half,
-                     dx1-half, dx1+half, dx1+half, dx1-half]
+        left0, right0 = dx0-half+local_side_shift(-1, z0), dx0+half+local_side_shift(1, z0)
+        left1, right1 = dx1-half+local_side_shift(-1, z1), dx1+half+local_side_shift(1, z1)
+        # Each floor follows the global sway; a selected facade side can also show a local kink.
+        corners_x = [left0, right0, right0, left0,
+                     left1, right1, right1, left1]
         corners_y = [-half*0.72,-half*0.72,half*0.72,half*0.72,
                      -half*0.72,-half*0.72,half*0.72,half*0.72]
         corners_z = [z0]*4 + [z1]*4
@@ -316,7 +391,8 @@ def make_building():
         # Front glass facade panel on each floor, also shifted with the tower.
         front_y = -half*0.72 - 0.035
         fig.add_trace(go.Mesh3d(
-            x=[dx0-half*0.82,dx0+half*0.82,dx1+half*0.82,dx1-half*0.82],
+            x=[dx0-half*0.82+local_side_shift(-1, z0),dx0+half*0.82+local_side_shift(1, z0),
+               dx1+half*0.82+local_side_shift(1, z1),dx1-half*0.82+local_side_shift(-1, z1)],
             y=[front_y]*4, z=[z0+0.25,z0+0.25,z1-0.2,z1-0.2],
             i=[0,0],j=[1,2],k=[2,3], color="#5C9DB8", opacity=0.82,
             showlegend=False, hoverinfo="skip"))
@@ -330,9 +406,30 @@ def make_building():
         for z in zvals:
             mid=z+0.01
             half=next((w/2 for a,b,w in tiers if a <= mid < b),1.6)
-            xvals.append(offset(z)+side*half)
+            xvals.append(offset(z)+side*half+local_side_shift(side, z))
             yvals.append(-half*0.72)
         add_line(xvals,yvals,zvals,"#E8EEF2",7)
+
+    # Highlight the localized defect zone on the selected facade side.
+    if local_defect_side is not None and load > 0:
+        side_sign = -1 if local_defect_side == "left" else 1
+        z_low, z_high = 18.0, 30.0
+        half_zone = 5.0
+        x_low = offset(z_low) + side_sign * half_zone + local_side_shift(side_sign, z_low)
+        x_high = offset(z_high) + side_sign * half_zone + local_side_shift(side_sign, z_high)
+        front_y = -half_zone * 0.72 - 0.18
+        fig.add_trace(go.Mesh3d(
+            x=[x_low-side_sign*1.6, x_low, x_high, x_high-side_sign*1.6],
+            y=[front_y]*4, z=[z_low,z_low,z_high,z_high],
+            i=[0,0], j=[1,2], k=[2,3], color="#EF4444", opacity=0.78,
+            name="Localized defect zone", showlegend=True, hovertemplate="Illustrative local defect zone<extra></extra>"
+        ))
+        fig.add_trace(go.Scatter3d(
+            x=[(x_low+x_high)/2], y=[front_y-0.15], z=[24.0], mode="markers+text",
+            marker=dict(size=9,color="#B91C1C",line=dict(color="white",width=2)),
+            text=[f"{local_defect_side.upper()} DEFECT ZONE"], textposition="top center",
+            name="Defect location", showlegend=True, hovertemplate="Illustrative local deformation zone<extra></extra>"
+        ))
     # Distinctive slender spire.
     zsp=np.linspace(48,56,30)
     add_line([offset(z) for z in zsp],[0]*len(zsp),zsp,"#DDE7EE",5)
@@ -475,6 +572,52 @@ elif load > 0 and test_scenario == "Localized structural defect (right side)":
     right_strain_measured = right_strain_expected * 1.30
     right_tilt_measured = right_tilt_expected * 1.25
 
+# Manual single-sensor fault injection. Only the selected channel is changed.
+manual_fault_applied = False
+if test_mode == "Manual sensor test" and load > 0 and manual_sensor_id and manual_fault_type != "No fault":
+    expected_map = {}
+    measured_map = {}
+    for i, sid in enumerate(["D-L1", "D-L2", "D-L3"]):
+        expected_map[sid] = float(left_disp_expected[i])
+        measured_map[sid] = float(left_disp_measured[i])
+    for i, sid in enumerate(["D-R1", "D-R2", "D-R3"]):
+        expected_map[sid] = float(right_disp_expected[i])
+        measured_map[sid] = float(right_disp_measured[i])
+    expected_map.update({"SG-L": float(left_strain_expected), "SG-R": float(right_strain_expected),
+                         "I-L": float(left_tilt_expected), "I-R": float(right_tilt_expected)})
+    measured_map.update({"SG-L": float(left_strain_measured), "SG-R": float(right_strain_measured),
+                         "I-L": float(left_tilt_measured), "I-R": float(right_tilt_measured)})
+    exp_val = expected_map[manual_sensor_id]
+    sign = 1.0 if manual_fault_direction == "Positive" else -1.0
+    if manual_exact_value_enabled:
+        injected_value = float(manual_exact_value)
+    elif manual_fault_type in {"Spike", "Gradual drift"}:
+        injected_value = exp_val * (1.0 + sign * float(manual_fault_magnitude) / 100.0)
+    elif manual_fault_type == "Stuck at zero":
+        injected_value = 0.0
+    elif manual_fault_type == "Out of configured range":
+        # Push just beyond the user-configured demo range in the selected direction.
+        if manual_fault_direction == "Positive":
+            injected_value = float(manual_range_max) + max(1.0, abs(float(manual_range_max))*0.05)
+        else:
+            injected_value = float(manual_range_min) - max(1.0, abs(float(manual_range_min))*0.05)
+    elif manual_fault_type == "Missing reading":
+        injected_value = np.nan
+    else:
+        injected_value = measured_map[manual_sensor_id]
+    measured_map[manual_sensor_id] = injected_value
+    manual_fault_applied = True
+    for i, sid in enumerate(["D-L1", "D-L2", "D-L3"]):
+        left_disp_measured[i] = measured_map[sid]
+    for i, sid in enumerate(["D-R1", "D-R2", "D-R3"]):
+        right_disp_measured[i] = measured_map[sid]
+    left_strain_measured = measured_map["SG-L"]
+    right_strain_measured = measured_map["SG-R"]
+    left_tilt_measured = measured_map["I-L"]
+    right_tilt_measured = measured_map["I-R"]
+elif test_mode == "Manual sensor test" and load == 0:
+    st.sidebar.warning("Set Applied Load above 0% to test a sensor fault. At zero load there is no response to compare.")
+
 sensor_rows = []
 def add_sensor_row(sensor_id, side, sensor_type, unit, expected_value, measured_value):
     residual = ((measured_value - expected_value) / abs(expected_value) * 100.0
@@ -501,43 +644,76 @@ add_sensor_row("I-L", "Left", "Inclinometer", "mrad", left_tilt_expected, left_t
 add_sensor_row("I-R", "Right", "Inclinometer", "mrad", right_tilt_expected, right_tilt_measured)
 
 sensor_health_df = pd.DataFrame(sensor_rows)
-SENSOR_DIAGNOSTIC_LIMIT = 10.0  # Demonstration threshold only; not a field alarm limit.
-sensor_health_df["Residual (%)"] = sensor_health_df["Residual (%)"].round(2)
+# Sensor diagnostic limit is user-adjustable in the sidebar for manual testing.
+SENSOR_DIAGNOSTIC_LIMIT = float(sensor_diagnostic_limit)
+DEMO_SENSOR_RANGES = DEFAULT_DEMO_RANGES.copy()
+if test_mode == "Manual sensor test" and manual_sensor_id:
+    DEMO_SENSOR_RANGES[manual_sensor_id] = (float(manual_range_min), float(manual_range_max))
 
-# Determine whether a local response is corroborated by different sensor types.
+sensor_health_df["Residual (%)"] = sensor_health_df["Residual (%)"].round(2)
+sensor_health_df["Allowed Min"] = sensor_health_df["Sensor"].map(lambda sid: DEMO_SENSOR_RANGES[sid][0])
+sensor_health_df["Allowed Max"] = sensor_health_df["Sensor"].map(lambda sid: DEMO_SENSOR_RANGES[sid][1])
+
+def classify_range(row):
+    value = row["Measured"]
+    if pd.isna(value):
+        return "MISSING"
+    low = float(row["Allowed Min"])
+    high = float(row["Allowed Max"])
+    return "OUT OF RANGE" if value < low or value > high else "IN RANGE"
+
+sensor_health_df["Range Status"] = sensor_health_df.apply(classify_range, axis=1)
+
 def row_residual(sensor_id):
     match = sensor_health_df.loc[sensor_health_df["Sensor"] == sensor_id, "Residual (%)"]
-    return float(match.iloc[0]) if not match.empty and pd.notna(match.iloc[0]) else 0.0
+    return float(match.iloc[0]) if not match.empty and pd.notna(match.iloc[0]) else np.nan
 
+def is_channel_outlier(sensor_id):
+    match = sensor_health_df.loc[sensor_health_df["Sensor"] == sensor_id]
+    if match.empty:
+        return False
+    row = match.iloc[0]
+    residual = row["Residual (%)"]
+    return (row["Range Status"] == "OUT OF RANGE" or
+            (pd.notna(residual) and abs(float(residual)) > SENSOR_DIAGNOSTIC_LIMIT))
+
+left_channels = ["D-L1", "D-L2", "D-L3", "SG-L", "I-L"]
+right_channels = ["D-R1", "D-R2", "D-R3", "SG-R", "I-R"]
+left_outliers = [sid for sid in left_channels if is_channel_outlier(sid)]
+right_outliers = [sid for sid in right_channels if is_channel_outlier(sid)]
+
+# A localized structural response is suspected only when independent measurement
+# types on the same side (displacement + strain + inclination) agree.
 left_local_residuals = [row_residual("D-L2"), row_residual("SG-L"), row_residual("I-L")]
 right_local_residuals = [row_residual("D-R2"), row_residual("SG-R"), row_residual("I-R")]
-left_local_confirmed = load > 0 and all(v > SENSOR_DIAGNOSTIC_LIMIT for v in left_local_residuals)
-right_local_confirmed = load > 0 and all(v > SENSOR_DIAGNOSTIC_LIMIT for v in right_local_residuals)
+left_local_confirmed = load > 0 and all(pd.notna(v) and abs(v) > SENSOR_DIAGNOSTIC_LIMIT for v in left_local_residuals)
+right_local_confirmed = load > 0 and all(pd.notna(v) and abs(v) > SENSOR_DIAGNOSTIC_LIMIT for v in right_local_residuals)
 
-# A single displacement channel that disagrees with same-location independent channels
-# and neighbouring displacement channels is a suspected sensor fault, not a confirmed defect.
-left_neighbours_ok = abs(row_residual("D-L1")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("D-L3")) <= SENSOR_DIAGNOSTIC_LIMIT
-right_neighbours_ok = abs(row_residual("D-R1")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("D-R3")) <= SENSOR_DIAGNOSTIC_LIMIT
-left_independent_ok = abs(row_residual("SG-L")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("I-L")) <= SENSOR_DIAGNOSTIC_LIMIT
-right_independent_ok = abs(row_residual("SG-R")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("I-R")) <= SENSOR_DIAGNOSTIC_LIMIT
+# If exactly one channel is abnormal on a side while its peers are normal,
+# classify it as an isolated sensor fault candidate, not as a structural defect.
 isolated_fault_sensors = []
-if load > 0 and abs(row_residual("D-L2")) > SENSOR_DIAGNOSTIC_LIMIT and left_neighbours_ok and left_independent_ok and not left_local_confirmed:
-    isolated_fault_sensors.append("D-L2")
-if load > 0 and abs(row_residual("D-R2")) > SENSOR_DIAGNOSTIC_LIMIT and right_neighbours_ok and right_independent_ok and not right_local_confirmed:
-    isolated_fault_sensors.append("D-R2")
+if load > 0 and not left_local_confirmed and len(left_outliers) == 1:
+    isolated_fault_sensors.append(left_outliers[0])
+if load > 0 and not right_local_confirmed and len(right_outliers) == 1:
+    isolated_fault_sensors.append(right_outliers[0])
+
+missing_sensors = sensor_health_df.loc[sensor_health_df["Range Status"] == "MISSING", "Sensor"].tolist()
+multiple_unconfirmed_channels = ((len(left_outliers) > 1 and not left_local_confirmed) or
+                                 (len(right_outliers) > 1 and not right_local_confirmed))
 
 # Assign channel health separately from structural condition.
 health_labels = []
-for row in sensor_rows:
+for _, row in sensor_health_df.iterrows():
     sid = row["Sensor"]
-    residual = row["Residual (%)"]
-    if load == 0:
-        label = "NOT ASSESSED"
-    elif (sid in isolated_fault_sensors):
+    if row["Range Status"] == "MISSING":
+        label = "MISSING DATA"
+    elif sid in isolated_fault_sensors:
         label = "FAULT SUSPECTED"
     elif ((sid in {"D-L2", "SG-L", "I-L"} and left_local_confirmed) or
           (sid in {"D-R2", "SG-R", "I-R"} and right_local_confirmed)):
         label = "HEALTHY — RESPONSE CORROBORATED"
+    elif row["Range Status"] == "OUT OF RANGE":
+        label = "OUT OF RANGE — CHECK"
     else:
         label = "HEALTHY"
     health_labels.append(label)
@@ -548,19 +724,25 @@ if load == 0:
     sensor_action = "Apply a non-zero test load before assessing sensor response or structural behaviour."
 elif left_local_confirmed:
     sensor_structural_status = "LOCAL STRUCTURAL ANOMALY SUSPECTED — LEFT SIDE"
-    sensor_action = "Several independent left-side measurements agree. Flag the local response for engineering review; do not label it as a sensor fault solely because the right side is normal."
+    sensor_action = "Independent left-side displacement, strain and inclination channels agree. Mark the left-side response for engineering review; the opposite side being normal does not rule out a local defect."
 elif right_local_confirmed:
     sensor_structural_status = "LOCAL STRUCTURAL ANOMALY SUSPECTED — RIGHT SIDE"
-    sensor_action = "Several independent right-side measurements agree. Flag the local response for engineering review; do not label it as a sensor fault solely because the left side is normal."
+    sensor_action = "Independent right-side displacement, strain and inclination channels agree. Mark the right-side response for engineering review; the opposite side being normal does not rule out a local defect."
 elif isolated_fault_sensors:
     sensor_structural_status = "SENSOR FAULT SUSPECTED — STRUCTURAL DEFECT NOT CONFIRMED"
-    sensor_action = "Temporarily mark the isolated channel as suspect, check its wiring and calibration, and verify it with an independent instrument before using it for structural decisions."
+    sensor_action = "One channel disagrees with other channels on its side. Verify wiring, mounting, calibration and compare with an independent reference instrument before using it for structural decisions."
+elif multiple_unconfirmed_channels:
+    sensor_structural_status = "MULTIPLE SENSOR ANOMALIES — NEEDS REVIEW"
+    sensor_action = "More than one channel is abnormal but the independent modalities do not form the expected corroboration pattern. Check sensor installation, temperature compensation and model assumptions; do not force a sensor-fault or structural-defect conclusion."
+elif missing_sensors:
+    sensor_structural_status = "INSUFFICIENT DATA — SENSOR READING MISSING"
+    sensor_action = "Restore or verify the missing sensor channel. Do not classify structural condition until sufficient independent readings are available."
 elif status == "ABNORMAL":
     sensor_structural_status = "GLOBAL STRUCTURAL RESPONSE ABOVE BASELINE"
-    sensor_action = "The response is elevated consistently with the selected reduced stiffness. Review the global structural response; the synthetic channels themselves do not indicate an isolated sensor fault."
+    sensor_action = "The overall response is elevated in this synthetic model. Review the global structural response and confirm with independent channels."
 else:
     sensor_structural_status = "NORMAL — NO SIMULATED FAULT DETECTED"
-    sensor_action = "Continue routine simulated monitoring and periodically verify calibration and data quality."
+    sensor_action = "Continue routine simulated monitoring and periodically verify sensor calibration and data quality."
 
 h1, h2 = st.columns([1.15, 1])
 with h1:
@@ -584,7 +766,7 @@ with h2:
 
 st.markdown("#### Independent sensor readings")
 st.dataframe(
-    sensor_health_df.style.format({"Expected": "{:.4f}", "Measured": "{:.4f}", "Residual (%)": "{:+.2f}"}),
+    sensor_health_df.style.format({"Expected": "{:.4f}", "Measured": "{:.4f}", "Residual (%)": "{:+.2f}", "Allowed Min": "{:.3f}", "Allowed Max": "{:.3f}"}),
     use_container_width=True,
     hide_index=True
 )
@@ -600,8 +782,8 @@ resid_fig.add_trace(go.Bar(
     textposition="outside",
     name="Sensor residual"
 ))
-resid_fig.add_hline(y=SENSOR_DIAGNOSTIC_LIMIT, line_dash="dash", line_color="#D97706", annotation_text="+10% demo check")
-resid_fig.add_hline(y=-SENSOR_DIAGNOSTIC_LIMIT, line_dash="dash", line_color="#D97706", annotation_text="-10% demo check")
+resid_fig.add_hline(y=SENSOR_DIAGNOSTIC_LIMIT, line_dash="dash", line_color="#D97706", annotation_text=f"+{SENSOR_DIAGNOSTIC_LIMIT:.0f}% demo check")
+resid_fig.add_hline(y=-SENSOR_DIAGNOSTIC_LIMIT, line_dash="dash", line_color="#D97706", annotation_text=f"-{SENSOR_DIAGNOSTIC_LIMIT:.0f}% demo check")
 resid_fig.update_layout(
     title="Sensor residual by channel (measured vs load/stiffness-adjusted expected)",
     xaxis_title="Sensor channel", yaxis_title="Residual (%)", template="plotly_white", height=390
@@ -609,13 +791,143 @@ resid_fig.update_layout(
 st.plotly_chart(resid_fig, use_container_width=True)
 st.info("**Recommended action:** " + sensor_action)
 if structure == "🏢 Building" and test_scenario.startswith("Localized structural defect"):
-    st.caption("The selected one-side defect is injected into the diagnostic sensor data. The Building 3D scene continues to show its global illustrative sway; local building-defect geometry is not modelled in this version.")
+    st.caption("The selected one-side defect is shown as an illustrative local kink and a red highlighted zone on the corresponding side of the Building 3D model. This is a visual demonstration, not a validated building analysis.")
+
+if test_mode == "Manual sensor test":
+    st.info(f"Manual test: {manual_sensor_id} | Fault: {manual_fault_type} | Magnitude: {manual_fault_magnitude:.0f}% | Configured range: {manual_range_min} to {manual_range_max} {SENSOR_UNITS[manual_sensor_id]}" if manual_sensor_id else "Manual sensor test selected.")
 
 st.caption(
-    "Decision logic for this demonstration: an isolated outlier with normal neighbouring and independent channels is marked SENSOR FAULT SUSPECTED. "
-    "A local displacement change corroborated by strain and inclination on the same side is marked LOCAL STRUCTURAL ANOMALY SUSPECTED. "
-    "The 10% sensor check is an illustrative software threshold, not a real sensor specification or bridge safety limit."
+    "Decision logic for this demonstration: an isolated outlier with normal peer channels is marked SENSOR FAULT SUSPECTED. "
+    "A same-side displacement change corroborated by strain and inclination is marked LOCAL STRUCTURAL ANOMALY SUSPECTED. "
+    "The threshold and operating ranges are editable demonstration settings, not manufacturer specifications or bridge safety limits."
 )
+
+
+# Sensor installation and calibration register (editable manual metadata)
+st.markdown("## 5. Sensor Installation & Calibration Register")
+st.caption("Enter the physical installation and calibration details for your sensors. In simulation mode these are user-entered records only; they do not prove that a sensor is physically installed. Records are held in this Streamlit session and can be exported as CSV.")
+
+SENSOR_META = {
+    "D-L1": ("Displacement", "Left side — near quarter span"),
+    "D-L2": ("Displacement", "Left side — mid span"),
+    "D-L3": ("Displacement", "Left side — near three-quarter span"),
+    "D-R1": ("Displacement", "Right side — near quarter span"),
+    "D-R2": ("Displacement", "Right side — mid span"),
+    "D-R3": ("Displacement", "Right side — near three-quarter span"),
+    "SG-L": ("Strain Gauge", "Left girder"),
+    "SG-R": ("Strain Gauge", "Right girder"),
+    "I-L": ("Inclinometer", "Left side"),
+    "I-R": ("Inclinometer", "Right side"),
+}
+if "ssbt_sensor_registry" not in st.session_state:
+    st.session_state.ssbt_sensor_registry = {
+        sid: {
+            "Sensor ID": sid,
+            "Sensor Type": SENSOR_META[sid][0],
+            "Location": SENSOR_META[sid][1],
+            "Model / Serial No.": "Not entered",
+            "Installation Date": "Not entered",
+            "Last Calibration Date": "Not entered",
+            "Next Calibration Due": "Not entered",
+            "Calibration Result": "Not checked",
+            "Notes": "",
+        } for sid in SENSOR_IDS
+    }
+if "ssbt_calibration_history" not in st.session_state:
+    st.session_state.ssbt_calibration_history = []
+
+reg_sensor = st.selectbox("Select sensor to register / update", SENSOR_IDS, key="registry_sensor_select")
+existing_record = st.session_state.ssbt_sensor_registry[reg_sensor]
+today_default = dt.date.today()
+def parse_saved_date(value, fallback):
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str) and value not in {"", "Not entered"}:
+        try:
+            return dt.date.fromisoformat(value)
+        except ValueError:
+            return fallback
+    return fallback
+
+with st.form("sensor_install_calibration_form"):
+    reg_col1, reg_col2 = st.columns(2)
+    with reg_col1:
+        install_date = st.date_input(
+            "Installation date", value=parse_saved_date(existing_record["Installation Date"], today_default),
+            help="Enter the actual installation date for a physical prototype, or a clearly labelled demo date for simulation."
+        )
+        last_cal_date = st.date_input(
+            "Last calibration date", value=parse_saved_date(existing_record["Last Calibration Date"], today_default)
+        )
+        next_cal_date = st.date_input(
+            "Next calibration due", value=parse_saved_date(existing_record["Next Calibration Due"], today_default + dt.timedelta(days=180))
+        )
+    with reg_col2:
+        sensor_model = st.text_input("Sensor model / serial number", value="" if existing_record["Model / Serial No."] == "Not entered" else existing_record["Model / Serial No."])
+        calibration_result = st.selectbox(
+            "Calibration result", ["Not checked", "Passed", "Recalibration required", "Sensor replaced"],
+            index=["Not checked", "Passed", "Recalibration required", "Sensor replaced"].index(existing_record["Calibration Result"])
+            if existing_record["Calibration Result"] in ["Not checked", "Passed", "Recalibration required", "Sensor replaced"] else 0
+        )
+        calibration_notes = st.text_input("Calibration / maintenance notes", value=existing_record["Notes"])
+    save_record = st.form_submit_button("Save sensor installation / calibration record", type="primary")
+
+if save_record:
+    if install_date > last_cal_date:
+        st.error("Installation date cannot be later than the last calibration date. Please correct the dates.")
+    elif next_cal_date < last_cal_date:
+        st.error("Next calibration due date cannot be earlier than the last calibration date. Please correct the dates.")
+    else:
+        saved = {
+            "Sensor ID": reg_sensor,
+            "Sensor Type": SENSOR_META[reg_sensor][0],
+            "Location": SENSOR_META[reg_sensor][1],
+            "Model / Serial No.": sensor_model.strip() or "Not entered",
+            "Installation Date": install_date.isoformat(),
+            "Last Calibration Date": last_cal_date.isoformat(),
+            "Next Calibration Due": next_cal_date.isoformat(),
+            "Calibration Result": calibration_result,
+            "Notes": calibration_notes.strip(),
+        }
+        st.session_state.ssbt_sensor_registry[reg_sensor] = saved
+        st.session_state.ssbt_calibration_history.append({
+            "Recorded At (IST)": dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).isoformat(timespec="seconds"),
+            "Sensor ID": reg_sensor,
+            "Installation Date": install_date.isoformat(),
+            "Calibration Date": last_cal_date.isoformat(),
+            "Next Due": next_cal_date.isoformat(),
+            "Result": calibration_result,
+            "Notes": calibration_notes.strip(),
+        })
+        st.success(f"Saved installation / calibration details for {reg_sensor}.")
+
+registry_df = pd.DataFrame(list(st.session_state.ssbt_sensor_registry.values()))
+if not registry_df.empty:
+    registry_df["Due Status"] = registry_df["Next Calibration Due"].apply(
+        lambda value: "NOT ENTERED" if value == "Not entered" else
+        ("CALIBRATION DUE" if dt.date.fromisoformat(value) <= today_default else "UP TO DATE")
+    )
+    st.dataframe(registry_df, use_container_width=True, hide_index=True)
+    st.download_button(
+        "⬇️ Download Sensor Register CSV",
+        data=registry_df.to_csv(index=False).encode("utf-8"),
+        file_name="SSBT_Sensor_Installation_Register.csv",
+        mime="text/csv"
+    )
+
+history_registry_df = pd.DataFrame(st.session_state.ssbt_calibration_history)
+st.markdown("### Calibration history log")
+if history_registry_df.empty:
+    st.info("No calibration history has been saved yet. Select a sensor above and save its dates and calibration result to create the first record.")
+else:
+    st.dataframe(history_registry_df, use_container_width=True, hide_index=True)
+    st.download_button(
+        "⬇️ Download Calibration History CSV",
+        data=history_registry_df.to_csv(index=False).encode("utf-8"),
+        file_name="SSBT_Calibration_History.csv",
+        mime="text/csv"
+    )
+
 
 sensor_csv = sensor_health_df.to_csv(index=False).encode("utf-8")
 st.download_button(
@@ -626,7 +938,7 @@ st.download_button(
 )
 
 # Deflection comparison
-st.markdown("## 5. SSBT Detection & Response")
+st.markdown("## 6. SSBT Detection & Response")
 r1,r2,r3=st.columns(3)
 r1.metric("Transferred baseline",f"{expected:.4f} mm")
 r2.metric("Current simulated response",f"{current:.4f} mm")
@@ -640,7 +952,7 @@ response_fig.update_layout(title="SSBT Baseline Comparison",yaxis_title="Deflect
 st.plotly_chart(response_fig,use_container_width=True)
 
 # History
-st.markdown("## 6. Monitoring History")
+st.markdown("## 7. Monitoring History")
 history_df=pd.DataFrame(st.session_state.history)
 if not history_df.empty:
     st.dataframe(history_df,use_container_width=True,hide_index=True)
@@ -660,10 +972,12 @@ else:
 
 with st.expander("About this simulation and its limitations"):
     st.write("""
-    - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway.
+    - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway and a highlighted one-side local-defect zone in the preset defect tests.
     - Bridge and building deformation is a visual indicator with a deliberately selected display scale; at 100% stiffness it remains very small under normal loads, while reduced stiffness increases the visible response. It is not a physical prediction.
     - Sensor values are synthetic simulated readings; no physical sensors are connected.
     - Sensor fault and one-side structural-defect scenarios are controlled software injections for testing the diagnostic logic.
+    - Manual sensor test mode lets the user select one channel, choose a fault type, set a magnitude or exact measured value, and edit the demonstration operating range.
+    - Installation and calibration records are manually entered metadata held in session state and can be exported; they are not proof of physical installation and are not permanently stored without a database.
     - The isolated-sensor versus corroborated-structure decision is a demonstration rule; real deployment requires sensor-specific calibration, redundancy design, validated structural models and engineering review.
     - The numerical calibration example is based on the simplified cantilever-beam simulation in the notebook, not a validated finite-element model of either displayed structure.
     - The NORMAL / ABNORMAL label is a demonstration of the selected 5% response-deviation rule, not a real-world bridge safety certification or structural diagnosis.
