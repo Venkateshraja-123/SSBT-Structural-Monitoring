@@ -42,7 +42,7 @@ st.markdown("""
 
 st.info("Academic simulation only. Sensor readings are synthetic, and 3D deformation is exaggerated for demonstration. This is not a validated structural model and must not be used for real bridge/building safety decisions.")
 with st.expander("How to use this dashboard"):
-    st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**.\n3. Select a **Sensor / structural test scenario** to inject a synthetic sensor fault or one-side structural response.\n4. Observe the 3D model, sensor-health table and structural-health status.\n5. Review monitoring history and download the CSV reports.")
+    st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**.\n3. For Building mode, choose a left/right local defect visual independently.\n4. Select a sensor preset or manually inject a spike, drift, stuck, range or missing-data fault.\n5. Compare With vs Without Baseline Transfer using the same synthetic readings.\n6. Review sensor health, structural health, calibration history and CSV reports.")
 
 # Controls
 SENSOR_IDS = ["D-L1", "D-L2", "D-L3", "D-R1", "D-R2", "D-R3", "SG-L", "SG-R", "I-L", "I-R"]
@@ -60,6 +60,22 @@ with st.sidebar:
     load_pct = st.slider("Applied Load (%)", min_value=0, max_value=100, value=25, step=5)
     load = int(load_pct * 20)  # 100% demo load = 2000 N
     stiffness = st.slider("Structural Stiffness (%)", min_value=5, max_value=100, value=100, step=5)
+
+    building_defect_visual = "No local defect"
+    building_defect_severity = 50
+    if structure == "🏢 Building":
+        st.markdown("---")
+        st.subheader("Building local defect visual")
+        building_defect_visual = st.selectbox(
+            "Show localized defect on",
+            ["No local defect", "Left side", "Right side"],
+            index=0,
+            help="Adds an illustrative local kink and highlighted zone to the selected side of the building."
+        )
+        building_defect_severity = st.slider(
+            "Local defect visual intensity (%)", min_value=25, max_value=100, value=50, step=5,
+            help="Display-only intensity. It is not a physical damage percentage or safety limit."
+        )
 
     st.markdown("---")
     st.subheader("Sensor test controls")
@@ -123,6 +139,15 @@ with st.sidebar:
     st.caption("Stiffness slider minimum is 5%. Zero stiffness represents loss of structural stability and is not treated as an ordinary operating condition.")
     st.caption("All sensor readings and injected faults are synthetic. No physical sensors are connected.")
 
+# A building-side defect can be selected independently from the individual sensor-fault test.
+structural_defect_side = None
+if test_scenario == "Localized structural defect (left side)":
+    structural_defect_side = "left"
+elif test_scenario == "Localized structural defect (right side)":
+    structural_defect_side = "right"
+if structure == "🏢 Building":
+    structural_defect_side = None if building_defect_visual == "No local defect" else building_defect_visual.split()[0].lower()
+
 # SSBT calculation (same simple load-adjusted comparison used in notebook)
 expected = BASELINE * load / 500.0
 current = expected * 100.0 / stiffness if load > 0 else 0.0
@@ -134,7 +159,7 @@ if "history" not in st.session_state:
     st.session_state.history = []
 if "last_state" not in st.session_state:
     st.session_state.last_state = None
-state = (structure, int(load_pct), int(load), int(stiffness), test_mode, test_scenario, manual_sensor_id, manual_fault_type, manual_fault_magnitude, manual_fault_direction, manual_range_min, manual_range_max, manual_exact_value_enabled, manual_exact_value, sensor_diagnostic_limit)
+state = (structure, int(load_pct), int(load), int(stiffness), building_defect_visual, int(building_defect_severity), test_mode, test_scenario, manual_sensor_id, manual_fault_type, manual_fault_magnitude, manual_fault_direction, manual_range_min, manual_range_max, manual_exact_value_enabled, manual_exact_value, sensor_diagnostic_limit)
 if state != st.session_state.last_state:
     st.session_state.history.append({
         "Reading": len(st.session_state.history) + 1,
@@ -212,13 +237,9 @@ def make_bridge():
     # Side-localized deformation is a deliberately exaggerated visual test.
     # It is activated only for the one-side structural-defect scenarios.
     local_amp = 0.0
-    local_side = None
-    if test_scenario == "Localized structural defect (left side)" and load > 0:
+    local_side = structural_defect_side
+    if local_side is not None and load > 0:
         local_amp = 0.55 * (load / 2000.0) * (100.0 / stiffness)
-        local_side = "left"
-    elif test_scenario == "Localized structural defect (right side)" and load > 0:
-        local_amp = 0.55 * (load / 2000.0) * (100.0 / stiffness)
-        local_side = "right"
 
     def local_surface_drop(y_value):
         if local_side is None:
@@ -330,12 +351,14 @@ def make_building():
     # A display-only response: at full stiffness sway is subtle; loss of stiffness
     # increases lateral movement strongly. Zero stiffness is excluded by the UI.
     sway_max = 0.12 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
-    local_defect_side = None
-    if test_scenario == "Localized structural defect (left side)":
-        local_defect_side = "left"
-    elif test_scenario == "Localized structural defect (right side)":
-        local_defect_side = "right"
-    local_defect_amount = 0.55 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0)) if local_defect_side else 0.0
+    local_defect_side = structural_defect_side
+    # Deliberately exaggerated visual kink so a selected local defect is visible
+    # even in the tall tower scene. This is a display control, not physical damage.
+    severity_scale = float(building_defect_severity) / 50.0
+    local_defect_amount = min(
+        5.0,
+        1.20 * max(load / 2000.0, 0.15) * (100.0 / max(float(stiffness), 5.0)) * severity_scale
+    ) if local_defect_side else 0.0
 
     def offset(z):
         return sway_max * (z / total_h) ** 2
@@ -495,8 +518,129 @@ stage2.caption(f"Calibration factor: {BASELINE/MODEL_BASELINE:.4f}")
 stage3.metric("Operation baseline at current load", f"{expected:.4f} mm")
 st.info("The construction model baseline is calibrated using a simulated commissioning measurement. The transferred baseline is then adjusted for the current applied load before comparison.")
 
+# Controlled comparison: same synthetic readings, two baseline strategies.
+st.markdown("## 3. With Baseline Transfer vs Without Baseline Transfer")
+st.write(
+    "This experiment uses the same synthetic sensor readings for both methods. "
+    "A healthy structure is represented by commissioning-centred readings; reduced stiffness represents known simulated damage."
+)
+comparison_threshold = st.slider(
+    "Comparison detection threshold (%)", min_value=1, max_value=15, value=int(THRESHOLD), step=1,
+    help="Academic comparison threshold. It is not a real bridge safety limit."
+)
+comparison_trials = st.select_slider(
+    "Synthetic trials per condition", options=[500, 1000, 2000, 5000], value=2000
+)
+if load <= 0:
+    st.warning("Set Applied Load above 0% to run the baseline comparison. The comparison is not assessed at zero load.")
+else:
+    rng_compare = np.random.default_rng(42)
+    noise_fraction = 0.0402 / BASELINE  # derived from the recorded commissioning standard deviation
+    stiffness_cases = [100, 90, 80, 70, 60]
+    comparison_rows = []
+    all_actual = []
+    all_pred_without = []
+    all_pred_with = []
+    healthy_false_without = 0
+    healthy_false_with = 0
+    healthy_n = 0
+    damage_detected_without = 0
+    damage_detected_with = 0
+    damage_n = 0
+
+    load_factor_compare = load / 500.0
+    baseline_without = MODEL_BASELINE * load_factor_compare
+    baseline_with = BASELINE * load_factor_compare
+
+    for stiffness_case in stiffness_cases:
+        actual_mean = BASELINE * load_factor_compare * (100.0 / stiffness_case)
+        common_noise = rng_compare.normal(0.0, noise_fraction, comparison_trials)
+        readings = actual_mean * (1.0 + common_noise)
+        dev_without = np.abs(readings - baseline_without) / max(abs(baseline_without), 1e-12) * 100.0
+        dev_with = np.abs(readings - baseline_with) / max(abs(baseline_with), 1e-12) * 100.0
+        pred_without = dev_without > comparison_threshold
+        pred_with = dev_with > comparison_threshold
+        actual_abnormal = stiffness_case < 100
+
+        comparison_rows.append({
+            "Stiffness (%)": stiffness_case,
+            "Known simulated condition": "Normal" if not actual_abnormal else "Reduced stiffness",
+            "Mean reading (mm)": round(float(np.mean(readings)), 4),
+            "Without transfer deviation (%)": round(float(np.mean(dev_without)), 2),
+            "Without transfer abnormal (%)": round(float(np.mean(pred_without) * 100.0), 2),
+            "With transfer deviation (%)": round(float(np.mean(dev_with)), 2),
+            "With transfer abnormal (%)": round(float(np.mean(pred_with) * 100.0), 2),
+        })
+
+        if actual_abnormal:
+            damage_n += comparison_trials
+            damage_detected_without += int(np.sum(pred_without))
+            damage_detected_with += int(np.sum(pred_with))
+        else:
+            healthy_n += comparison_trials
+            healthy_false_without += int(np.sum(pred_without))
+            healthy_false_with += int(np.sum(pred_with))
+
+    comparison_df = pd.DataFrame(comparison_rows)
+    specificity_without = (1.0 - healthy_false_without / max(healthy_n, 1)) * 100.0
+    specificity_with = (1.0 - healthy_false_with / max(healthy_n, 1)) * 100.0
+    sensitivity_without = damage_detected_without / max(damage_n, 1) * 100.0
+    sensitivity_with = damage_detected_with / max(damage_n, 1) * 100.0
+    balanced_without = (specificity_without + sensitivity_without) / 2.0
+    balanced_with = (specificity_with + sensitivity_with) / 2.0
+
+    cmp1, cmp2 = st.columns(2)
+    with cmp1:
+        st.markdown("### Without Baseline Transfer")
+        st.metric("Healthy-case false alarm rate", f"{healthy_false_without / max(healthy_n, 1) * 100.0:.2f}%")
+        st.metric("Reduced-stiffness detection rate", f"{sensitivity_without:.2f}%")
+        st.metric("Balanced accuracy (demo set)", f"{balanced_without:.2f}%")
+    with cmp2:
+        st.markdown("### With Baseline Transfer")
+        st.metric("Healthy-case false alarm rate", f"{healthy_false_with / max(healthy_n, 1) * 100.0:.2f}%")
+        st.metric("Reduced-stiffness detection rate", f"{sensitivity_with:.2f}%")
+        st.metric("Balanced accuracy (demo set)", f"{balanced_with:.2f}%")
+
+    st.dataframe(comparison_df, use_container_width=True, hide_index=True)
+    cmp_fig = go.Figure()
+    cmp_fig.add_trace(go.Bar(
+        x=comparison_df["Stiffness (%)"].astype(str) + "%",
+        y=comparison_df["Without transfer abnormal (%)"],
+        name="Without transfer", marker_color="#D97706"
+    ))
+    cmp_fig.add_trace(go.Bar(
+        x=comparison_df["Stiffness (%)"].astype(str) + "%",
+        y=comparison_df["With transfer abnormal (%)"],
+        name="With transfer", marker_color="#16A34A"
+    ))
+    cmp_fig.update_layout(
+        title="Abnormal classifications using the same synthetic readings",
+        xaxis_title="Known simulated stiffness condition",
+        yaxis_title="Samples classified abnormal (%)",
+        barmode="group", template="plotly_white", height=420,
+        yaxis=dict(range=[0, 100])
+    )
+    st.plotly_chart(cmp_fig, use_container_width=True)
+    st.download_button(
+        "⬇️ Download With vs Without Transfer Comparison CSV",
+        data=comparison_df.to_csv(index=False).encode("utf-8"),
+        file_name="SSBT_Baseline_Transfer_Comparison.csv",
+        mime="text/csv"
+    )
+    st.caption(
+        f"Experiment: {comparison_trials} deterministic synthetic trials per stiffness condition; "
+        f"noise standard deviation is scaled from the recorded commissioning SD of 0.0402 mm. "
+        f"Threshold = {comparison_threshold}%. These are controlled simulation results, not field accuracy."
+    )
+    with st.expander("How to interpret this comparison"):
+        st.write(
+            "At 100% stiffness, the simulated structure is healthy. False alarm rate measures how often a method incorrectly labels those healthy noisy readings as abnormal. "
+            "At 90%, 80%, 70% and 60% stiffness, the known simulated condition is reduced stiffness. Detection rate measures how often the method flags those cases. "
+            "Both methods receive exactly the same readings. The experiment tests whether commissioning calibration reduces baseline-offset false alarms while retaining detection of simulated stiffness loss."
+        )
+
 # Sensors
-st.markdown("## 3. S1–S6 Sensor Monitoring")
+st.markdown("## 4. S1–S6 Sensor Monitoring")
 shape = np.sin(np.pi*SENSOR_X/100)
 baseline_sensor = BASELINE*shape
 expected_sensor = baseline_sensor*(load/500.0)
@@ -528,7 +672,7 @@ sensor_fig.update_layout(title="Baseline vs Current Sensor Readings",barmode="gr
 st.plotly_chart(sensor_fig,use_container_width=True)
 
 # Sensor fault versus structural-defect verification
-st.markdown("## 4. Sensor Health vs Structural Health Verification")
+st.markdown("## 5. Sensor Health vs Structural Health Verification")
 st.caption(
     "This synthetic test uses independent displacement, strain and inclination channels. "
     "An isolated channel outlier is flagged as a possible sensor fault; a same-side response "
@@ -563,11 +707,11 @@ elif load > 0 and test_scenario == "Single sensor drift (D-L2)":
     left_disp_measured[1] = left_disp_expected[1] * 1.20
 
 # Structural-defect injection: multiple independent measurements on one side respond together.
-if load > 0 and test_scenario == "Localized structural defect (left side)":
+if load > 0 and structural_defect_side == "left":
     left_disp_measured[1] = left_disp_expected[1] * 1.35
     left_strain_measured = left_strain_expected * 1.30
     left_tilt_measured = left_tilt_expected * 1.25
-elif load > 0 and test_scenario == "Localized structural defect (right side)":
+elif load > 0 and structural_defect_side == "right":
     right_disp_measured[1] = right_disp_expected[1] * 1.35
     right_strain_measured = right_strain_expected * 1.30
     right_tilt_measured = right_tilt_expected * 1.25
@@ -790,8 +934,11 @@ resid_fig.update_layout(
 )
 st.plotly_chart(resid_fig, use_container_width=True)
 st.info("**Recommended action:** " + sensor_action)
-if structure == "🏢 Building" and test_scenario.startswith("Localized structural defect"):
-    st.caption("The selected one-side defect is shown as an illustrative local kink and a red highlighted zone on the corresponding side of the Building 3D model. This is a visual demonstration, not a validated building analysis.")
+if structure == "🏢 Building" and structural_defect_side is not None:
+    st.caption(
+        f"Building local defect visual: {structural_defect_side.upper()} side, "
+        f"display intensity {building_defect_severity}%. The red zone and local kink are deliberately exaggerated visual cues, not a validated building analysis."
+    )
 
 if test_mode == "Manual sensor test":
     st.info(f"Manual test: {manual_sensor_id} | Fault: {manual_fault_type} | Magnitude: {manual_fault_magnitude:.0f}% | Configured range: {manual_range_min} to {manual_range_max} {SENSOR_UNITS[manual_sensor_id]}" if manual_sensor_id else "Manual sensor test selected.")
@@ -804,7 +951,7 @@ st.caption(
 
 
 # Sensor installation and calibration register (editable manual metadata)
-st.markdown("## 5. Sensor Installation & Calibration Register")
+st.markdown("## 6. Sensor Installation & Calibration Register")
 st.caption("Enter the physical installation and calibration details for your sensors. In simulation mode these are user-entered records only; they do not prove that a sensor is physically installed. Records are held in this Streamlit session and can be exported as CSV.")
 
 SENSOR_META = {
@@ -938,7 +1085,7 @@ st.download_button(
 )
 
 # Deflection comparison
-st.markdown("## 6. SSBT Detection & Response")
+st.markdown("## 7. SSBT Detection & Response")
 r1,r2,r3=st.columns(3)
 r1.metric("Transferred baseline",f"{expected:.4f} mm")
 r2.metric("Current simulated response",f"{current:.4f} mm")
@@ -952,7 +1099,7 @@ response_fig.update_layout(title="SSBT Baseline Comparison",yaxis_title="Deflect
 st.plotly_chart(response_fig,use_container_width=True)
 
 # History
-st.markdown("## 7. Monitoring History")
+st.markdown("## 8. Monitoring History")
 history_df=pd.DataFrame(st.session_state.history)
 if not history_df.empty:
     st.dataframe(history_df,use_container_width=True,hide_index=True)
@@ -972,13 +1119,13 @@ else:
 
 with st.expander("About this simulation and its limitations"):
     st.write("""
-    - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway and a highlighted one-side local-defect zone in the preset defect tests.
+    - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway. Building mode includes an independent left/right local-defect visual control and highlighted defect zone.
     - Bridge and building deformation is a visual indicator with a deliberately selected display scale; at 100% stiffness it remains very small under normal loads, while reduced stiffness increases the visible response. It is not a physical prediction.
     - Sensor values are synthetic simulated readings; no physical sensors are connected.
     - Sensor fault and one-side structural-defect scenarios are controlled software injections for testing the diagnostic logic.
     - Manual sensor test mode lets the user select one channel, choose a fault type, set a magnitude or exact measured value, and edit the demonstration operating range.
     - Installation and calibration records are manually entered metadata held in session state and can be exported; they are not proof of physical installation and are not permanently stored without a database.
-    - The isolated-sensor versus corroborated-structure decision is a demonstration rule; real deployment requires sensor-specific calibration, redundancy design, validated structural models and engineering review.
+    - The isolated-sensor versus corroborated-structure decision is a demonstration rule. The With vs Without Baseline Transfer experiment uses the same deterministic synthetic readings and reports false-alarm and detection rates only for the specified simulated conditions; it is not field accuracy. Real deployment requires sensor-specific calibration, redundancy design, validated structural models and engineering review.
     - The numerical calibration example is based on the simplified cantilever-beam simulation in the notebook, not a validated finite-element model of either displayed structure.
     - The NORMAL / ABNORMAL label is a demonstration of the selected 5% response-deviation rule, not a real-world bridge safety certification or structural diagnosis.
     """)
