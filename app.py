@@ -1,5 +1,65 @@
 
 import streamlit as st
+
+# SSBT Welcome Page
+st.set_page_config(
+    page_title="SSBT | Structural Health Monitoring",
+    page_icon="🌉",
+    layout="wide"
+)
+
+if "ssbt_entered" not in st.session_state:
+    st.session_state.ssbt_entered = False
+
+if not st.session_state.ssbt_entered:
+    st.title("🌉 SSBT – Smart Structural Health Monitoring")
+    st.subheader("Construction-to-Operation Stage-to-Service Baseline Transfer")
+
+    st.write("""
+    Welcome to our academic project demonstration.
+
+    This project demonstrates a proposed approach for transferring
+    a construction-stage theoretical baseline into operational
+    structural monitoring through commissioning calibration.
+    """)
+
+    st.image(
+        "https://images.unsplash.com/photo-1519501025264-65ba15a82390",
+        caption="Structural infrastructure – project introduction",
+        use_container_width=True
+    )
+
+    st.header("⚠️ Important Disclaimer")
+    st.warning("""
+    This is an academic simulation and demonstration only.
+
+    • Sensor readings are simulated, not collected from a real bridge.
+    • The 3D bridge is a visual model; its bending is exaggerated.
+    • The simplified FEM beam is not a validated model of an actual bridge.
+    • This dashboard must not be used to decide real bridge safety.
+    • Real-world assessment requires actual sensors, validated models
+      and qualified structural engineers.
+    """)
+
+    st.header("📘 How to Use This Dashboard")
+    st.write("""
+    1. Change the Load value and observe the bridge response.
+    2. Change Stiffness and observe the simulated deformation.
+    3. View the sensor readings and monitoring status.
+    4. Compare the baseline and current response.
+    5. Explore graphs and monitoring history.
+    6. Download available CSV results for further analysis.
+    """)
+
+    st.info("Use this dashboard for academic learning and simulation testing.")
+
+    if st.button("🚀 Enter SSBT Dashboard", type="primary"):
+        st.session_state.ssbt_entered = True
+        st.rerun()
+
+    st.stop()
+
+import streamlit as st
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
