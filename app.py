@@ -49,9 +49,9 @@ with st.sidebar:
     structure = st.radio("Choose Structure", ["🌉 Bridge", "🏢 Building"], index=0)
     load_pct = st.slider("Applied Load (%)", min_value=0, max_value=100, value=25, step=5)
     load = int(load_pct * 20)  # 100% demo load = 2000 N
-    stiffness = st.slider("Structural Stiffness (%)", min_value=10, max_value=100, value=100, step=5)
+    stiffness = st.slider("Structural Stiffness (%)", min_value=5, max_value=100, value=100, step=5)
     st.markdown("---")
-    st.caption("At 100% stiffness, the structure is intact: applied load causes only a small normal deflection. Lower stiffness increases deflection under the same load.")
+    st.caption("Stiffness slider minimum is 5% (zero stiffness means loss of structural stability and is not represented as an ordinary operating condition). At 100% stiffness, the structure is intact: applied load causes only a small normal deflection. Lower stiffness increases deflection under the same load.")
 
 # SSBT calculation (same simple load-adjusted comparison used in notebook)
 expected = BASELINE * load / 500.0
@@ -223,171 +223,120 @@ def make_bridge():
     return fig, bend
 
 def make_building():
-    """Morning streetscape around an illustrative multi-storey building; deformation is exaggerated, not FEM."""
+    """Burj-Khalifa-inspired stepped skyscraper with exaggerated, visible lateral sway."""
     fig = go.Figure()
-    floors = 6
-    floor_h = 4.0
-    width, depth = 26.0, 16.0
-    total_h = floors * floor_h
+    total_h = 48.0
+    floor_h = 3.0
+    floors = int(total_h / floor_h)
+    # A display-only response: at full stiffness sway is subtle; loss of stiffness
+    # increases lateral movement strongly. Zero stiffness is excluded by the UI.
+    sway_max = 0.12 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
 
-    # Building response is intentionally exaggerated for visual demonstration.
-    sag = (load / 2000.0) * (100.0 / stiffness) * 0.015 if load > 0 else 0.0
+    def offset(z):
+        return sway_max * (z / total_h) ** 2
 
-    def line3d(x, y, z, color, width_px=4):
-        fig.add_trace(go.Scatter3d(
-            x=x, y=y, z=z, mode="lines",
-            line=dict(color=color, width=width_px),
-            showlegend=False, hoverinfo="skip"
-        ))
+    def add_line(xs, ys, zs, color, width=4):
+        fig.add_trace(go.Scatter3d(x=xs, y=ys, z=zs, mode="lines",
+            line=dict(color=color, width=width), showlegend=False, hoverinfo="skip"))
 
-    def add_tree_scene(tx, ty, scale=1.0):
-        # Trunk and layered green canopy
-        line3d([tx, tx], [ty, ty], [0, 3.2*scale], "#76502E", 8)
-        for dx, dy, dz, size in [
-            (0, 0, 4.0, 15), (-0.45, 0.05, 4.45, 12),
-            (0.42, -0.05, 4.55, 13), (0.05, 0.10, 5.0, 11)
-        ]:
-            fig.add_trace(go.Scatter3d(
-                x=[tx+dx*scale], y=[ty+dy*scale], z=[dz*scale],
-                mode="markers",
-                marker=dict(size=size*scale, color=["#237A3B", "#2F9147", "#1F6B36", "#48A64F"][
-                    [15,12,13,11].index(size)]),
-                showlegend=False, hoverinfo="skip"
-            ))
-
-    def add_person(px, py, pz, scale=1.0, shirt="#2563EB", walking=1):
-        # Small stylized pedestrians: head, torso, arms and walking legs.
-        head_z = pz + 1.62*scale
-        fig.add_trace(go.Scatter3d(
-            x=[px], y=[py], z=[head_z], mode="markers",
-            marker=dict(size=5.5*scale, color="#D6A477"),
-            showlegend=False, hoverinfo="skip"
-        ))
-        line3d([px, px], [py, py], [pz+0.85*scale, pz+1.42*scale], shirt, 6)
-        line3d([px, px-0.22*scale], [py, py], [pz+1.28*scale, pz+0.95*scale], "#D6A477", 3)
-        line3d([px, px+0.22*scale], [py, py], [pz+1.28*scale, pz+0.98*scale], "#D6A477", 3)
-        step = 0.24*scale*walking
-        line3d([px, px-step], [py, py], [pz+0.86*scale, pz+0.12*scale], "#263238", 4)
-        line3d([px, px+step], [py, py], [pz+0.86*scale, pz+0.12*scale], "#263238", 4)
-
-    def add_car(cx, cy, color="#D94841"):
-        # Compact road vehicles, with dark windows and wheels.
-        add_box(fig, cx, cy, 0.35, 4.2, 1.9, 1.05, color)
-        add_box(fig, cx, cy, 1.15, 2.2, 1.55, 0.75, "#A9D8E8")
-        fig.add_trace(go.Scatter3d(
-            x=[cx-1.25, cx+1.25], y=[cy-0.83, cy-0.83], z=[0.32,0.32],
-            mode="markers", marker=dict(size=5, color="#20252B"),
-            showlegend=False, hoverinfo="skip"
-        ))
-        fig.add_trace(go.Scatter3d(
-            x=[cx-1.25, cx+1.25], y=[cy+0.83, cy+0.83], z=[0.32,0.32],
-            mode="markers", marker=dict(size=5, color="#20252B"),
-            showlegend=False, hoverinfo="skip"
-        ))
-
-    # Morning environment: ground, road, pavements and lane markings.
-    gx, gy = np.meshgrid(np.linspace(-34, 48, 2), np.linspace(-27, 29, 2))
+    # Soft morning ground plane, boulevard and pavements.
+    gx, gy = np.meshgrid(np.linspace(-35, 45, 2), np.linspace(-27, 28, 2))
     fig.add_trace(go.Surface(x=gx, y=gy, z=np.zeros_like(gx)-0.12,
-        colorscale=[[0, "#B8C9A5"], [1, "#D7DDBB"]],
-        showscale=False, hoverinfo="skip", opacity=1))
-    add_box(fig, 8, -17.0, 0.0, 78, 8.0, 0.12, "#343B43")  # road
-    add_box(fig, 8, -11.5, 0.0, 78, 2.7, 0.18, "#C9C6B8") # front pavement
-    add_box(fig, 8, 11.0, 0.0, 78, 2.5, 0.18, "#C9C6B8")  # rear pavement
-    for xx in np.linspace(-28, 44, 12):
-        line3d([xx, xx+2.5], [-17, -17], [0.09,0.09], "#F8E7A1", 4)
+        colorscale=[[0,"#9DBB8C"],[1,"#D5D9B7"]], showscale=False, hoverinfo="skip"))
+    add_box(fig, 4, -18, 0, 78, 8, 0.12, "#343B43")
+    add_box(fig, 4, -12.5, 0, 78, 2.8, 0.18, "#D0C9B8")
+    add_box(fig, 4, 12.5, 0, 78, 2.8, 0.18, "#D0C9B8")
+    for xx in np.linspace(-30, 38, 12):
+        add_line([xx, xx+2.5], [-18, -18], [0.08,0.08], "#F8E7A1", 4)
 
-    # Main building: light stone frame, blue glass windows and floor slabs.
-    # Rear and side massing
-    add_box(fig, 8, 1.0, 0.1, width+1.0, depth+1.0, total_h, "#D8DDE2")
-    # Recessed blue-glass facade on front
-    add_box(fig, 8, -7.15, 0.35, width-1.0, 0.16, total_h-0.5, "#5A91AD")
-    # Floor slabs and facade bands
-    for f in range(floors+1):
-        z0 = f*floor_h
-        xx = np.linspace(-5, 21, 40)
-        yy = np.linspace(-7.0, 9.0, 22)
-        X,Y = np.meshgrid(xx,yy)
-        Z = z0 - sag*np.sin(np.pi*(xx+5)/width)*(f/floors if f else 0)
-        ZZ = np.tile(Z, (len(yy),1))
-        fig.add_trace(go.Surface(x=X,y=Y,z=ZZ,
-            colorscale=[[0,"#BFC9D2"],[1,"#E6E9EC"]],
-            showscale=False, opacity=0.96, hoverinfo="skip"))
-        line3d(xx, np.full_like(xx,-7.3),
-               z0-sag*np.sin(np.pi*(xx+5)/width)*(f/floors if f else 0),
-               "#F1F3F5", 7)
-
-    # Vertical facade piers and repeated windows.
-    for xx in [-4.5, 0, 4.5, 9, 13.5, 20.5]:
-        line3d([xx,xx],[-7.35,-7.35],[0,total_h], "#E9EEF2", 7)
+    # Burj Khalifa-inspired tier schedule: broad podium, then progressively
+    # narrower setbacks to create the recognisable tapering silhouette.
+    tiers = [(0,12,18.0),(12,24,14.0),(24,34,10.0),(34,42,6.5),(42,48,3.5)]
+    # Central core and each tier are assembled floor-by-floor so the whole
+    # tower follows the same increasing sway instead of a fixed solid block.
     for f in range(floors):
-        zbase = f*floor_h + 0.75
-        for xx in np.linspace(-3,19,8):
-            fig.add_trace(go.Mesh3d(
-                x=[xx-1.0,xx+1.0,xx+1.0,xx-1.0],
-                y=[-7.27,-7.27,-7.27,-7.27],
-                z=[zbase,zbase,zbase+2.45,zbase+2.45],
-                i=[0,0], j=[1,2], k=[2,3],
-                color="#9ED8EE", opacity=0.82,
-                showlegend=False, hoverinfo="skip"
-            ))
-    # Entrance canopy and glass doors
-    add_box(fig, 8, -8.0, 1.1, 7.0, 2.0, 0.28, "#4B6475")
-    add_box(fig, 8, -7.36, 0.25, 4.2, 0.12, 2.6, "#315C72")
-    # Roof parapet and rooftop equipment
-    add_box(fig, 8, 1.0, total_h, width+1.3, depth+1.3, 0.55, "#AEB8C1")
-    add_box(fig, 1.5, 3.0, total_h+0.6, 3.5, 3.0, 1.5, "#AAB7C2")
-    add_box(fig, 14.5, 3.0, total_h+0.6, 3.5, 3.0, 1.5, "#AAB7C2")
+        z0, z1 = f*floor_h, (f+1)*floor_h
+        mid = (z0+z1)/2
+        half = next((w/2 for a,b,w in tiers if a <= mid < b), 1.6)
+        dx0, dx1 = offset(z0), offset(z1)
+        # Slab as a sheared quadrilateral mesh (front and rear edges follow sway).
+        corners_x = [dx0-half, dx0+half, dx0+half, dx0-half,
+                     dx1-half, dx1+half, dx1+half, dx1-half]
+        corners_y = [-half*0.72,-half*0.72,half*0.72,half*0.72,
+                     -half*0.72,-half*0.72,half*0.72,half*0.72]
+        corners_z = [z0]*4 + [z1]*4
+        faces = [(0,1,2),(0,2,3),(4,6,5),(4,7,6),(0,4,5),(0,5,1),
+                 (1,5,6),(1,6,2),(2,6,7),(2,7,3),(3,7,4),(3,4,0)]
+        fig.add_trace(go.Mesh3d(x=corners_x,y=corners_y,z=corners_z,
+            i=[q[0] for q in faces],j=[q[1] for q in faces],k=[q[2] for q in faces],
+            color="#C9D3DC", opacity=0.98, flatshading=True,
+            showlegend=False, hoverinfo="skip"))
+        # Front glass facade panel on each floor, also shifted with the tower.
+        front_y = -half*0.72 - 0.035
+        fig.add_trace(go.Mesh3d(
+            x=[dx0-half*0.82,dx0+half*0.82,dx1+half*0.82,dx1-half*0.82],
+            y=[front_y]*4, z=[z0+0.25,z0+0.25,z1-0.2,z1-0.2],
+            i=[0,0],j=[1,2],k=[2,3], color="#5C9DB8", opacity=0.82,
+            showlegend=False, hoverinfo="skip"))
+        # Horizontal bright floor band.
+        add_line([dx0-half,dx0+half],[front_y-0.05,front_y-0.05],[z0,z0],"#F1F5F9",5)
 
-    # Sidewalk landscaping and rows of trees.
-    for tx in [-27,-18,-9,27,36,45]:
-        add_tree_scene(tx, -10.1, 1.0)
-    for tx in [-25,-14,25,36]:
-        add_tree_scene(tx, 13.2, 0.9)
+    # Vertical corner ribs run from ground to spire, bending with the tower.
+    for side in [-1,1]:
+        zvals=np.linspace(0,total_h,100)
+        xvals=[]; yvals=[]
+        for z in zvals:
+            mid=z+0.01
+            half=next((w/2 for a,b,w in tiers if a <= mid < b),1.6)
+            xvals.append(offset(z)+side*half)
+            yvals.append(-half*0.72)
+        add_line(xvals,yvals,zvals,"#E8EEF2",7)
+    # Distinctive slender spire.
+    zsp=np.linspace(48,56,30)
+    add_line([offset(z) for z in zsp],[0]*len(zsp),zsp,"#DDE7EE",5)
 
-    # Morning pedestrians walking along the front pavement.
-    people = [
-        (-18,-11.0,"#2563EB"),(-13,-11.2,"#C2410C"),(-7,-10.9,"#7C3AED"),
-        (-1,-11.1,"#0F766E"),(5,-10.8,"#D97706"),(12,-11.0,"#BE185D"),
-        (18,-11.2,"#1D4ED8"),(25,-10.9,"#15803D"),(32,-11.0,"#9333EA"),
-        (39,-11.1,"#B45309")
-    ]
-    for i,(px,py,shirt) in enumerate(people):
-        add_person(px,py,0.12,0.92 if i%3 else 1.0,shirt,1 if i%2==0 else -1)
+    # Podium, entrance canopy and landscaped plaza.
+    add_box(fig, offset(0), -7.5, 0.25, 20, 5, 0.5, "#AAB7C2")
+    add_box(fig, offset(0), -10.2, 1.0, 8, 0.45, 1.8, "#5B91A8")
 
-    # A few pedestrians on the far-side walkway.
-    for i,px in enumerate([-20,-4,16,31,42]):
-        add_person(px, 12.0, 0.12, 0.88, ["#0F766E","#B91C1C","#1D4ED8","#7C3AED","#A16207"][i], -1)
+    # Trees along both pavements.
+    for tx in [-29,-20,-11,25,34,43]:
+        add_line([tx,tx],[ -12.2,-12.2],[0.1,3.0],"#76502E",7)
+        fig.add_trace(go.Scatter3d(x=[tx,tx-0.7,tx+0.7],y=[-12.2]*3,z=[4.0,3.5,3.7],
+            mode="markers",marker=dict(size=[18,14,15],color=["#237A3B","#2F9147","#1F6B36"]),
+            showlegend=False,hoverinfo="skip"))
+    # People walking along the morning sidewalk (stylised 3D figures).
+    outfits=["#2563EB","#C2410C","#7C3AED","#0F766E","#D97706","#BE185D","#1D4ED8","#15803D"]
+    for i,px in enumerate([-18,-13,-7,-1,6,13,19,26,32,38]):
+        py=-12.0; sc=0.9
+        fig.add_trace(go.Scatter3d(x=[px],y=[py],z=[1.55*sc],mode="markers",
+            marker=dict(size=5,color="#D6A477"),showlegend=False,hoverinfo="skip"))
+        add_line([px,px],[py,py],[0.85*sc,1.4*sc],outfits[i%len(outfits)],6)
+        add_line([px,px-0.2,px+0.18],[py,py,py],[0.85*sc,0.1,0.1],"#263238",4)
+    # Cars on the boulevard.
+    for cx,color in [(-15,"#D94841"),(1,"#2563EB"),(18,"#E5A000"),(33,"#64748B")]:
+        add_box(fig,cx,-18,0.25,4.0,1.8,0.9,color)
+        add_box(fig,cx,-18,1.05,2.1,1.45,0.65,"#A9D8E8")
 
-    # Vehicles on the road create a recognisable morning city scene.
-    add_car(-14,-17.0,"#D94841")
-    add_car(2,-17.0,"#2563EB")
-    add_car(20,-17.0,"#E5A000")
-    add_car(36,-17.0,"#64748B")
+    # Sensor markers distributed vertically on the visible front face.
+    sensor_z=np.array([4,11,18,27,36,45],dtype=float)
+    sensor_x=np.array([offset(z)-1.2 for z in sensor_z])
+    sensor_y=np.array([-7.0]*6)
+    sensor_colors=["#94A3B8"]*6 if load==0 else (["#16A34A"]*6 if status=="NORMAL" else ["#DC2626"]*6)
+    fig.add_trace(go.Scatter3d(x=sensor_x,y=sensor_y,z=sensor_z,mode="markers+text",
+        marker=dict(size=8,color=sensor_colors),text=[f"S{i}" for i in range(1,7)],
+        textposition="middle right",showlegend=False,hoverinfo="skip"))
 
-    # Six sensor markers on the front face.
-    sx=np.linspace(-2.5,18.5,6)
-    sz=np.array([floor_h*3]*6) - sag*np.sin(np.pi*(sx+5)/width)*(3/floors)
-    colors=["#94A3B8"]*6 if load==0 else (["#16A34A"]*6 if status=="NORMAL" else ["#DC2626"]*6)
-    fig.add_trace(go.Scatter3d(x=sx,y=np.full(6,-7.55),z=sz,mode="markers+text",
-        marker=dict(size=8,color=colors),text=[f"S{i}" for i in range(1,7)],
-        textposition="top center",showlegend=False,
-        hovertemplate="Sensor %{text}<extra></extra>"))
-
-    fig.update_layout(
-        title="SSBT – Morning Urban Building Digital Twin",
-        height=780, paper_bgcolor="#10243A", font=dict(color="white"),
-        scene=dict(
-            bgcolor="#B9D9EB",
-            xaxis=dict(title="Street / Building width", range=[-34,48], visible=False),
-            yaxis=dict(title="Street depth", range=[-25,25], visible=False),
-            zaxis=dict(title="Height (m)", range=[-1,28], visible=False),
-            aspectmode="manual", aspectratio=dict(x=2.0,y=1.2,z=1.0),
-            camera=dict(eye=dict(x=1.65,y=-2.35,z=1.15))
-        ),
-        margin=dict(l=0,r=0,t=55,b=0)
-    )
-    return fig, sag
-
+    fig.update_layout(title="SSBT – Burj Khalifa-Inspired Skyscraper Digital Twin | Morning Scene",
+        height=820,paper_bgcolor="#10243A",font=dict(color="white"),
+        scene=dict(bgcolor="#B9D9EB",
+            xaxis=dict(visible=False,range=[-35,45]),
+            yaxis=dict(visible=False,range=[-27,28]),
+            zaxis=dict(visible=False,range=[-1,58]),
+            aspectmode="manual",aspectratio=dict(x=1.25,y=1.0,z=2.0),
+            camera=dict(eye=dict(x=1.7,y=-2.6,z=1.25)),
+        ),margin=dict(l=0,r=0,t=55,b=0))
+    return fig, sway_max
 st.markdown("## 1. Interactive 3D Digital Twin")
 if structure == "🌉 Bridge":
     visual_fig, visual_deformation = make_bridge()
@@ -474,7 +423,7 @@ else:
 
 with st.expander("About this simulation and its limitations"):
     st.write("""
-    - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a separate illustrative multi-storey frame.
+    - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway.
     - Bridge and building deformation is a visual indicator with a deliberately selected display scale; at 100% stiffness it remains very small under normal loads, while reduced stiffness increases the visible response. It is not a physical prediction.
     - Sensor values are synthetic simulated readings with fixed small noise factors; no physical sensors are connected.
     - The numerical calibration example is based on the simplified cantilever-beam simulation in the notebook, not a validated finite-element model of either displayed structure.
