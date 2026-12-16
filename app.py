@@ -14,6 +14,22 @@ THRESHOLD = 5.0
 SENSOR_X = np.array([10, 25, 40, 60, 75, 90])
 SENSOR_NOISE = np.array([0.998, 1.003, 0.995, 1.006, 1.001, 0.997])
 
+# Simplified cantilever-beam properties used only for the FEM result-visualization tab.
+BEAM_LENGTH_M = 0.5
+BEAM_E_PA = 30e9
+BEAM_I_M4 = 3.125e-7
+BEAM_DEPTH_M = 0.05
+BEAM_WIDTH_M = 0.03
+BEAM_C_M = BEAM_DEPTH_M / 2.0
+THERMAL_ALPHA_PER_C = 10e-6  # illustrative coefficient; choose actual material data for real structures
+
+if "ssbt_adaptive_baseline_mm" not in st.session_state:
+    st.session_state.ssbt_adaptive_baseline_mm = BASELINE
+if "ssbt_baseline_version" not in st.session_state:
+    st.session_state.ssbt_baseline_version = 1
+if "ssbt_adaptive_history" not in st.session_state:
+    st.session_state.ssbt_adaptive_history = []
+
 st.markdown("""
 <style>
 .block-container {padding-top: 1.2rem; padding-bottom: 2rem;}
@@ -60,6 +76,14 @@ with st.sidebar:
     load_pct = st.slider("Applied Load (%)", min_value=0, max_value=100, value=25, step=5)
     load = int(load_pct * 20)  # 100% demo load = 2000 N
     stiffness = st.slider("Structural Stiffness (%)", min_value=5, max_value=100, value=100, step=5)
+
+    st.markdown("---")
+    st.subheader("Environmental simulation")
+    ambient_temperature_c = st.slider("Ambient temperature (°C)", min_value=0, max_value=50, value=25, step=1)
+    temperature_gradient_c = st.slider(
+        "Top-to-bottom temperature difference (°C)", min_value=-15, max_value=15, value=0, step=1,
+        help="Illustrative temperature gradient through the beam depth. Positive means the top is warmer than the bottom."
+    )
 
     building_defect_visual = "No local defect"
     building_defect_severity = 50
@@ -148,9 +172,21 @@ elif test_scenario == "Localized structural defect (right side)":
 if structure == "🏢 Building":
     structural_defect_side = None if building_defect_visual == "No local defect" else building_defect_visual.split()[0].lower()
 
-# SSBT calculation (same simple load-adjusted comparison used in notebook)
-expected = BASELINE * load / 500.0
-current = expected * 100.0 / stiffness if load > 0 else 0.0
+# SSBT operational response: baseline transfer + temperature-compensated comparison.
+ACTIVE_BASELINE = float(st.session_state.ssbt_adaptive_baseline_mm)
+expected = ACTIVE_BASELINE * load / 500.0
+mechanical_current = expected * 100.0 / stiffness if load > 0 else 0.0
+
+# Simplified beam thermal model: a through-depth temperature gradient creates curvature.
+# Uniform temperature change is shown separately as axial expansion, not vertical bending.
+temperature_reference_c = 25.0
+temperature_delta_c = float(ambient_temperature_c) - temperature_reference_c
+thermal_curvature_per_m = THERMAL_ALPHA_PER_C * float(temperature_gradient_c) / BEAM_DEPTH_M
+thermal_deflection_mm = thermal_curvature_per_m * (BEAM_LENGTH_M ** 2) / 2.0 * 1000.0
+thermal_axial_expansion_mm = THERMAL_ALPHA_PER_C * BEAM_LENGTH_M * temperature_delta_c * 1000.0
+raw_observed_response = mechanical_current + thermal_deflection_mm
+current = raw_observed_response - thermal_deflection_mm  # compensated mechanical response
+
 deviation = abs(current - expected) / expected * 100.0 if load > 0 and expected else 0.0
 status = "NO LOAD - NOT ASSESSED" if load == 0 else ("ABNORMAL" if deviation > THRESHOLD else "NORMAL")
 
@@ -515,44 +551,39 @@ stage1, stage2, stage3 = st.columns(3)
 stage1.metric("Construction model baseline", f"{MODEL_BASELINE:.4f} mm")
 stage2.metric("Commissioning simulated baseline", f"{BASELINE:.4f} mm")
 stage2.caption(f"Calibration factor: {BASELINE/MODEL_BASELINE:.4f}")
-stage3.metric("Operation baseline at current load", f"{expected:.4f} mm")
+stage3.metric("Active operation baseline at current load", f"{expected:.4f} mm")
+stage3.caption(f"Adaptive baseline v{st.session_state.ssbt_baseline_version}: {ACTIVE_BASELINE:.4f} mm at 500 N reference load")
 st.info("The construction model baseline is calibrated using a simulated commissioning measurement. The transferred baseline is then adjusted for the current applied load before comparison.")
 
-# Controlled comparison: same synthetic readings, two baseline strategies.
+# Controlled comparison: identical synthetic readings across loads and stiffness levels.
 st.markdown("## 3. With Baseline Transfer vs Without Baseline Transfer")
 st.write(
-    "This experiment uses the same synthetic sensor readings for both methods. "
-    "A healthy structure is represented by commissioning-centred readings; reduced stiffness represents known simulated damage."
+    "Both methods receive identical synthetic measurements across multiple load and stiffness conditions. "
+    "The simulated healthy response is centred on the commissioning reference; this tests the effect of the commissioning calibration offset."
 )
 comparison_threshold = st.slider(
     "Comparison detection threshold (%)", min_value=1, max_value=15, value=int(THRESHOLD), step=1,
     help="Academic comparison threshold. It is not a real bridge safety limit."
 )
 comparison_trials = st.select_slider(
-    "Synthetic trials per condition", options=[500, 1000, 2000, 5000], value=2000
+    "Synthetic trials per load/stiffness condition", options=[200, 500, 1000, 2000], value=500
 )
-if load <= 0:
-    st.warning("Set Applied Load above 0% to run the baseline comparison. The comparison is not assessed at zero load.")
-else:
-    rng_compare = np.random.default_rng(42)
-    noise_fraction = 0.0402 / BASELINE  # derived from the recorded commissioning standard deviation
-    stiffness_cases = [100, 90, 80, 70, 60]
-    comparison_rows = []
-    all_actual = []
-    all_pred_without = []
-    all_pred_with = []
-    healthy_false_without = 0
-    healthy_false_with = 0
-    healthy_n = 0
-    damage_detected_without = 0
-    damage_detected_with = 0
-    damage_n = 0
+comparison_loads = [250, 500, 1000, 1500, 2000]
+stiffness_cases = [100, 90, 80, 70, 60]
+rng_compare = np.random.default_rng(42)
+noise_fraction = 0.0402 / BASELINE  # relative level derived from the recorded commissioning SD
+comparison_rows = []
+method_counts = {
+    "without": {"FP": 0, "TN": 0, "TP": 0, "FN": 0},
+    "with": {"FP": 0, "TN": 0, "TP": 0, "FN": 0},
+}
 
-    load_factor_compare = load / 500.0
+for load_case_n in comparison_loads:
+    load_factor_compare = load_case_n / 500.0
     baseline_without = MODEL_BASELINE * load_factor_compare
     baseline_with = BASELINE * load_factor_compare
-
     for stiffness_case in stiffness_cases:
+        # Ground-truth synthetic response is generated once and shared by both methods.
         actual_mean = BASELINE * load_factor_compare * (100.0 / stiffness_case)
         common_noise = rng_compare.normal(0.0, noise_fraction, comparison_trials)
         readings = actual_mean * (1.0 + common_noise)
@@ -562,87 +593,103 @@ else:
         pred_with = dev_with > comparison_threshold
         actual_abnormal = stiffness_case < 100
 
+        for method, predictions in (("without", pred_without), ("with", pred_with)):
+            if actual_abnormal:
+                method_counts[method]["TP"] += int(np.sum(predictions))
+                method_counts[method]["FN"] += int(np.sum(~predictions))
+            else:
+                method_counts[method]["FP"] += int(np.sum(predictions))
+                method_counts[method]["TN"] += int(np.sum(~predictions))
+
         comparison_rows.append({
+            "Load (N)": load_case_n,
             "Stiffness (%)": stiffness_case,
-            "Known simulated condition": "Normal" if not actual_abnormal else "Reduced stiffness",
-            "Mean reading (mm)": round(float(np.mean(readings)), 4),
+            "Known condition": "Normal" if not actual_abnormal else "Reduced stiffness",
+            "Mean simulated reading (mm)": round(float(np.mean(readings)), 4),
             "Without transfer deviation (%)": round(float(np.mean(dev_without)), 2),
             "Without transfer abnormal (%)": round(float(np.mean(pred_without) * 100.0), 2),
             "With transfer deviation (%)": round(float(np.mean(dev_with)), 2),
             "With transfer abnormal (%)": round(float(np.mean(pred_with) * 100.0), 2),
         })
 
-        if actual_abnormal:
-            damage_n += comparison_trials
-            damage_detected_without += int(np.sum(pred_without))
-            damage_detected_with += int(np.sum(pred_with))
-        else:
-            healthy_n += comparison_trials
-            healthy_false_without += int(np.sum(pred_without))
-            healthy_false_with += int(np.sum(pred_with))
+comparison_df = pd.DataFrame(comparison_rows)
 
-    comparison_df = pd.DataFrame(comparison_rows)
-    specificity_without = (1.0 - healthy_false_without / max(healthy_n, 1)) * 100.0
-    specificity_with = (1.0 - healthy_false_with / max(healthy_n, 1)) * 100.0
-    sensitivity_without = damage_detected_without / max(damage_n, 1) * 100.0
-    sensitivity_with = damage_detected_with / max(damage_n, 1) * 100.0
-    balanced_without = (specificity_without + sensitivity_without) / 2.0
-    balanced_with = (specificity_with + sensitivity_with) / 2.0
+def calculate_method_metrics(counts):
+    fp, tn, tp, fn = counts["FP"], counts["TN"], counts["TP"], counts["FN"]
+    healthy_total = fp + tn
+    abnormal_total = tp + fn
+    far = fp / max(healthy_total, 1) * 100.0
+    missed = fn / max(abnormal_total, 1) * 100.0
+    detection = tp / max(abnormal_total, 1) * 100.0
+    specificity = tn / max(healthy_total, 1) * 100.0
+    balanced = (specificity + detection) / 2.0
+    return {"False alarm rate (%)": far, "Missed detection rate (%)": missed,
+            "Detection rate (%)": detection, "Balanced accuracy (%)": balanced,
+            "FP": fp, "TN": tn, "TP": tp, "FN": fn}
 
-    cmp1, cmp2 = st.columns(2)
-    with cmp1:
-        st.markdown("### Without Baseline Transfer")
-        st.metric("Healthy-case false alarm rate", f"{healthy_false_without / max(healthy_n, 1) * 100.0:.2f}%")
-        st.metric("Reduced-stiffness detection rate", f"{sensitivity_without:.2f}%")
-        st.metric("Balanced accuracy (demo set)", f"{balanced_without:.2f}%")
-    with cmp2:
-        st.markdown("### With Baseline Transfer")
-        st.metric("Healthy-case false alarm rate", f"{healthy_false_with / max(healthy_n, 1) * 100.0:.2f}%")
-        st.metric("Reduced-stiffness detection rate", f"{sensitivity_with:.2f}%")
-        st.metric("Balanced accuracy (demo set)", f"{balanced_with:.2f}%")
+metrics_without = calculate_method_metrics(method_counts["without"])
+metrics_with = calculate_method_metrics(method_counts["with"])
 
-    st.dataframe(comparison_df, use_container_width=True, hide_index=True)
-    cmp_fig = go.Figure()
-    cmp_fig.add_trace(go.Bar(
-        x=comparison_df["Stiffness (%)"].astype(str) + "%",
-        y=comparison_df["Without transfer abnormal (%)"],
-        name="Without transfer", marker_color="#D97706"
-    ))
-    cmp_fig.add_trace(go.Bar(
-        x=comparison_df["Stiffness (%)"].astype(str) + "%",
-        y=comparison_df["With transfer abnormal (%)"],
-        name="With transfer", marker_color="#16A34A"
-    ))
-    cmp_fig.update_layout(
-        title="Abnormal classifications using the same synthetic readings",
-        xaxis_title="Known simulated stiffness condition",
-        yaxis_title="Samples classified abnormal (%)",
-        barmode="group", template="plotly_white", height=420,
-        yaxis=dict(range=[0, 100])
+st.caption("The experiment uses the same random readings for both methods at every load/stiffness condition. The healthy reference is the commissioning-centred synthetic response. Results are conditional on this model and noise assumption, not real-world accuracy.")
+mc1, mc2 = st.columns(2)
+with mc1:
+    st.markdown("### Without Baseline Transfer")
+    st.metric("False alarm rate", f"{metrics_without['False alarm rate (%)']:.2f}%")
+    st.metric("Missed detection rate", f"{metrics_without['Missed detection rate (%)']:.2f}%")
+    st.metric("Detection rate", f"{metrics_without['Detection rate (%)']:.2f}%")
+    st.metric("Balanced accuracy (demo set)", f"{metrics_without['Balanced accuracy (%)']:.2f}%")
+with mc2:
+    st.markdown("### With Baseline Transfer")
+    st.metric("False alarm rate", f"{metrics_with['False alarm rate (%)']:.2f}%")
+    st.metric("Missed detection rate", f"{metrics_with['Missed detection rate (%)']:.2f}%")
+    st.metric("Detection rate", f"{metrics_with['Detection rate (%)']:.2f}%")
+    st.metric("Balanced accuracy (demo set)", f"{metrics_with['Balanced accuracy (%)']:.2f}%")
+
+st.dataframe(comparison_df, use_container_width=True, hide_index=True)
+summary_df = pd.DataFrame([
+    {"Method": "Without Baseline Transfer", **metrics_without},
+    {"Method": "With Baseline Transfer", **metrics_with},
+])
+metric_fig = go.Figure()
+for metric_name, color in [("False alarm rate (%)", "#D97706"), ("Missed detection rate (%)", "#DC2626"), ("Detection rate (%)", "#16A34A")]:
+    metric_fig.add_trace(go.Bar(x=summary_df["Method"], y=summary_df[metric_name], name=metric_name, marker_color=color))
+metric_fig.update_layout(title="Comparative performance on identical synthetic trials", barmode="group",
+                         yaxis_title="Rate (%)", yaxis=dict(range=[0, 100]), template="plotly_white", height=420)
+st.plotly_chart(metric_fig, use_container_width=True)
+load_plot = go.Figure()
+load_plot.add_trace(go.Scatter(x=comparison_df[comparison_df["Stiffness (%)"] == 100]["Load (N)"],
+                               y=comparison_df[comparison_df["Stiffness (%)"] == 100]["With transfer abnormal (%)"],
+                               mode="lines+markers", name="With transfer — healthy stiffness"))
+load_plot.add_trace(go.Scatter(x=comparison_df[comparison_df["Stiffness (%)"] == 100]["Load (N)"],
+                               y=comparison_df[comparison_df["Stiffness (%)"] == 100]["Without transfer abnormal (%)"],
+                               mode="lines+markers", name="Without transfer — healthy stiffness"))
+load_plot.update_layout(title="Healthy-case false alarms across load levels", xaxis_title="Load (N)",
+                        yaxis_title="False alarm rate (%)", yaxis=dict(range=[0, 100]), template="plotly_white", height=360)
+st.plotly_chart(load_plot, use_container_width=True)
+st.download_button(
+    "⬇️ Download With vs Without Transfer Comparison CSV",
+    data=comparison_df.to_csv(index=False).encode("utf-8"),
+    file_name="SSBT_Baseline_Transfer_Comparison.csv",
+    mime="text/csv"
+)
+st.download_button(
+    "⬇️ Download Comparison Metrics CSV",
+    data=summary_df.to_csv(index=False).encode("utf-8"),
+    file_name="SSBT_Baseline_Transfer_Metrics.csv",
+    mime="text/csv"
+)
+with st.expander("How to interpret this comparison"):
+    st.write(
+        "False alarm rate is calculated only from the known healthy 100% stiffness cases. "
+        "Missed detection rate is calculated from the known reduced-stiffness cases (90%, 80%, 70%, 60%). "
+        "Both methods receive identical synthetic readings at every load level. Because the simulated healthy truth is centred on the commissioning measurement, this experiment specifically tests whether commissioning calibration reduces baseline-offset false alarms. "
+        "It does not prove that calibration is always more accurate under every possible real structural condition."
     )
-    st.plotly_chart(cmp_fig, use_container_width=True)
-    st.download_button(
-        "⬇️ Download With vs Without Transfer Comparison CSV",
-        data=comparison_df.to_csv(index=False).encode("utf-8"),
-        file_name="SSBT_Baseline_Transfer_Comparison.csv",
-        mime="text/csv"
-    )
-    st.caption(
-        f"Experiment: {comparison_trials} deterministic synthetic trials per stiffness condition; "
-        f"noise standard deviation is scaled from the recorded commissioning SD of 0.0402 mm. "
-        f"Threshold = {comparison_threshold}%. These are controlled simulation results, not field accuracy."
-    )
-    with st.expander("How to interpret this comparison"):
-        st.write(
-            "At 100% stiffness, the simulated structure is healthy. False alarm rate measures how often a method incorrectly labels those healthy noisy readings as abnormal. "
-            "At 90%, 80%, 70% and 60% stiffness, the known simulated condition is reduced stiffness. Detection rate measures how often the method flags those cases. "
-            "Both methods receive exactly the same readings. The experiment tests whether commissioning calibration reduces baseline-offset false alarms while retaining detection of simulated stiffness loss."
-        )
 
 # Sensors
 st.markdown("## 4. S1–S6 Sensor Monitoring")
 shape = np.sin(np.pi*SENSOR_X/100)
-baseline_sensor = BASELINE*shape
+baseline_sensor = ACTIVE_BASELINE*shape
 expected_sensor = baseline_sensor*(load/500.0)
 if load == 0:
     current_sensor=np.zeros(6)
@@ -685,8 +732,8 @@ load_factor_local = load / 500.0 if load > 0 else 0.0
 stiffness_factor_local = 100.0 / float(stiffness)
 
 # Expected values account for the selected load and global stiffness setting.
-left_disp_expected = BASELINE * load_factor_local * profile_local * stiffness_factor_local
-right_disp_expected = BASELINE * load_factor_local * profile_local * stiffness_factor_local
+left_disp_expected = ACTIVE_BASELINE * load_factor_local * profile_local * stiffness_factor_local
+right_disp_expected = ACTIVE_BASELINE * load_factor_local * profile_local * stiffness_factor_local
 left_strain_expected = 120.0 * load_factor_local * stiffness_factor_local  # microstrain
 right_strain_expected = 120.0 * load_factor_local * stiffness_factor_local
 left_tilt_expected = 0.050 * load_factor_local * stiffness_factor_local  # mrad
@@ -830,8 +877,19 @@ right_outliers = [sid for sid in right_channels if is_channel_outlier(sid)]
 # types on the same side (displacement + strain + inclination) agree.
 left_local_residuals = [row_residual("D-L2"), row_residual("SG-L"), row_residual("I-L")]
 right_local_residuals = [row_residual("D-R2"), row_residual("SG-R"), row_residual("I-R")]
-left_local_confirmed = load > 0 and all(pd.notna(v) and abs(v) > SENSOR_DIAGNOSTIC_LIMIT for v in left_local_residuals)
-right_local_confirmed = load > 0 and all(pd.notna(v) and abs(v) > SENSOR_DIAGNOSTIC_LIMIT for v in right_local_residuals)
+
+def independent_signed_votes(residuals, limit):
+    """Count independent modalities agreeing on a positive or negative deviation."""
+    valid = [float(v) for v in residuals if pd.notna(v)]
+    positive_votes = sum(v > limit for v in valid)
+    negative_votes = sum(v < -limit for v in valid)
+    return max(positive_votes, negative_votes)
+
+left_vote_count = independent_signed_votes(left_local_residuals, SENSOR_DIAGNOSTIC_LIMIT)
+right_vote_count = independent_signed_votes(right_local_residuals, SENSOR_DIAGNOSTIC_LIMIT)
+# Two of three independent modalities must agree in direction for a localized anomaly flag.
+left_local_confirmed = load > 0 and left_vote_count >= 2
+right_local_confirmed = load > 0 and right_vote_count >= 2
 
 # If exactly one channel is abnormal on a side while its peers are normal,
 # classify it as an isolated sensor fault candidate, not as a structural defect.
@@ -934,6 +992,21 @@ resid_fig.update_layout(
 )
 st.plotly_chart(resid_fig, use_container_width=True)
 st.info("**Recommended action:** " + sensor_action)
+with st.expander("Sensor redundancy voting details"):
+    vote_col1, vote_col2 = st.columns(2)
+    vote_col1.metric("Left-side independent votes", f"{left_vote_count}/3")
+    vote_col2.metric("Right-side independent votes", f"{right_vote_count}/3")
+    vote_df = pd.DataFrame([
+        {"Side": "Left", "Displacement D-L2 residual (%)": row_residual("D-L2"),
+         "Strain SG-L residual (%)": row_residual("SG-L"), "Inclination I-L residual (%)": row_residual("I-L"),
+         "Agreed modalities": left_vote_count, "Decision": "Possible local anomaly" if left_local_confirmed else "No 2-of-3 agreement"},
+        {"Side": "Right", "Displacement D-R2 residual (%)": row_residual("D-R2"),
+         "Strain SG-R residual (%)": row_residual("SG-R"), "Inclination I-R residual (%)": row_residual("I-R"),
+         "Agreed modalities": right_vote_count, "Decision": "Possible local anomaly" if right_local_confirmed else "No 2-of-3 agreement"},
+    ])
+    st.dataframe(vote_df.style.format({c: "{:+.2f}" for c in vote_df.columns if "residual" in c.lower()}),
+                 use_container_width=True, hide_index=True)
+    st.caption("Demonstration rule: at least two independent measurement types on the same side must exceed the configured residual threshold in the same direction. This is a screening rule, not a validated engineering diagnosis.")
 if structure == "🏢 Building" and structural_defect_side is not None:
     st.caption(
         f"Building local defect visual: {structural_defect_side.upper()} side, "
@@ -1117,6 +1190,254 @@ if not history_df.empty:
 else:
     st.write("Change the controls to start collecting demo history.")
 
+# Advanced research modules: temperature compensation, adaptive baseline and simplified FEM response.
+st.markdown("## 9. Advanced SSBT Research Modules")
+tab_temp, tab_adapt, tab_redundancy, tab_fem = st.tabs([
+    "Temperature Compensation", "Adaptive Baseline", "Sensor Redundancy", "FEM Stress & Strain"
+])
+
+with tab_temp:
+    st.markdown("### Environmental response compensation")
+    st.write(
+        "A uniform temperature change mainly causes thermal expansion/contraction, while a temperature difference through the beam depth can create curvature. "
+        "This simplified illustration separates the temperature-gradient contribution from the mechanical deflection."
+    )
+    t1, t2, t3, t4 = st.columns(4)
+    t1.metric("Ambient temperature", f"{ambient_temperature_c:.0f} °C")
+    t2.metric("Top-bottom gradient", f"{temperature_gradient_c:+.0f} °C")
+    t3.metric("Thermal curvature deflection", f"{thermal_deflection_mm:+.4f} mm")
+    t4.metric("Uniform axial expansion", f"{thermal_axial_expansion_mm:+.4f} mm")
+    temperature_df = pd.DataFrame([
+        {"Quantity": "Mechanical deflection", "Value (mm)": mechanical_current, "Meaning": "Load/stiffness response"},
+        {"Quantity": "Thermal gradient contribution", "Value (mm)": thermal_deflection_mm, "Meaning": "Illustrative through-depth thermal curvature"},
+        {"Quantity": "Raw combined response", "Value (mm)": raw_observed_response, "Meaning": "Mechanical + thermal gradient"},
+        {"Quantity": "After temperature compensation", "Value (mm)": current, "Meaning": "Thermal contribution removed"},
+    ])
+    st.dataframe(temperature_df, use_container_width=True, hide_index=True)
+    temp_fig = go.Figure()
+    temp_fig.add_trace(go.Bar(x=temperature_df["Quantity"], y=temperature_df["Value (mm)"],
+                              marker_color=["#2563EB", "#D97706", "#DC2626", "#16A34A"]))
+    temp_fig.update_layout(title="Mechanical and temperature-related response separation",
+                           yaxis_title="Deflection contribution (mm)", template="plotly_white", height=390)
+    st.plotly_chart(temp_fig, use_container_width=True)
+    st.caption(
+        f"Illustrative assumptions: α = {THERMAL_ALPHA_PER_C:.1e}/°C, beam depth = {BEAM_DEPTH_M:.3f} m, span = {BEAM_LENGTH_M:.2f} m, reference temperature = {temperature_reference_c:.0f} °C. "
+        "Actual thermal correction requires material-specific coefficients, sensor placement, temperature gradients and validated structural modelling."
+    )
+
+with tab_adapt:
+    st.markdown("### Controlled adaptive baseline updating")
+    st.write(
+        "The baseline may be updated gradually only when a validated healthy sample set is available. "
+        "Updates are frozen when structural abnormality, sensor faults, missing data or strong thermal gradients are present."
+    )
+    ab1, ab2, ab3 = st.columns(3)
+    ab1.metric("Current adaptive baseline", f"{ACTIVE_BASELINE:.4f} mm")
+    ab2.metric("Baseline version", str(st.session_state.ssbt_baseline_version))
+    ab3.metric("Update gain", "10%")
+    sample_count = st.slider("Simulated validated healthy samples", min_value=30, max_value=500, value=100, step=10,
+                             key="adaptive_sample_count")
+    candidate_bias_pct = st.slider("Simulated candidate sample bias (%)", min_value=-5, max_value=5, value=0, step=1,
+                                   key="adaptive_candidate_bias")
+    rng_adapt = np.random.default_rng(8128 + int(sample_count) + int(candidate_bias_pct) * 100)
+    candidate_samples = rng_adapt.normal(
+        loc=ACTIVE_BASELINE * (1.0 + candidate_bias_pct / 100.0),
+        scale=0.0402,
+        size=int(sample_count)
+    )
+    candidate_mean = float(np.mean(candidate_samples))
+    candidate_sd = float(np.std(candidate_samples, ddof=1)) if len(candidate_samples) > 1 else 0.0
+    aa1, aa2 = st.columns(2)
+    aa1.metric("Candidate normalized sample mean", f"{candidate_mean:.4f} mm")
+    aa2.metric("Sample standard deviation", f"{candidate_sd:.4f} mm")
+
+    freeze_reasons = []
+    if load <= 0:
+        freeze_reasons.append("No applied load: response cannot be assessed.")
+    if stiffness < 95 or status != "NORMAL":
+        freeze_reasons.append("Current structural response is not in the healthy reference condition (requires stiffness ≥95% and NORMAL status).")
+    if isolated_fault_sensors or missing_sensors or multiple_unconfirmed_channels:
+        freeze_reasons.append("Sensor fault, missing data or unresolved channel anomalies are present.")
+    if left_local_confirmed or right_local_confirmed:
+        freeze_reasons.append("A localized structural anomaly is suspected.")
+    if abs(float(temperature_gradient_c)) > 2:
+        freeze_reasons.append("Temperature gradient is too large for this simplified update demonstration; compensate/verify first.")
+    candidate_shift_pct = abs(candidate_mean - ACTIVE_BASELINE) / max(abs(ACTIVE_BASELINE), 1e-9) * 100.0
+    if candidate_shift_pct > 3.0:
+        freeze_reasons.append("Candidate baseline differs by more than 3%; require engineering review rather than automatic update.")
+
+    if freeze_reasons:
+        st.warning("BASELINE UPDATE FROZEN — " + " ".join(freeze_reasons))
+    else:
+        st.success("UPDATE ELIGIBLE — simulated health checks passed. A controlled update still requires the user to approve it.")
+    st.caption("This module uses a reproducible synthetic sample set. It is a demonstration of a guarded update policy, not an automatic real-structure baseline update.")
+    update_cols = st.columns(2)
+    with update_cols[0]:
+        if st.button("Apply controlled baseline update", type="primary", disabled=bool(freeze_reasons), key="apply_adaptive_baseline"):
+            update_gain = 0.10
+            old_value = float(st.session_state.ssbt_adaptive_baseline_mm)
+            new_value = old_value + update_gain * (candidate_mean - old_value)
+            st.session_state.ssbt_adaptive_baseline_mm = float(new_value)
+            st.session_state.ssbt_baseline_version += 1
+            st.session_state.ssbt_adaptive_history.append({
+                "Recorded At (IST)": dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).isoformat(timespec="seconds"),
+                "Version": int(st.session_state.ssbt_baseline_version),
+                "Previous baseline (mm)": old_value,
+                "Candidate mean (mm)": candidate_mean,
+                "Updated baseline (mm)": float(new_value),
+                "Sample count": int(sample_count),
+                "Update gain": update_gain,
+                "Candidate bias (%)": int(candidate_bias_pct),
+            })
+            st.success(f"Baseline updated from {old_value:.4f} mm to {new_value:.4f} mm.")
+            st.rerun()
+    with update_cols[1]:
+        if st.button("Reset adaptive baseline to commissioning value", key="reset_adaptive_baseline"):
+            st.session_state.ssbt_adaptive_baseline_mm = BASELINE
+            st.session_state.ssbt_baseline_version = 1
+            st.session_state.ssbt_adaptive_history = []
+            st.rerun()
+    adaptive_history_df = pd.DataFrame(st.session_state.ssbt_adaptive_history)
+    if adaptive_history_df.empty:
+        st.info("No adaptive baseline updates recorded in this session.")
+    else:
+        st.dataframe(adaptive_history_df, use_container_width=True, hide_index=True)
+        st.download_button("Download adaptive baseline history CSV",
+                           data=adaptive_history_df.to_csv(index=False).encode("utf-8"),
+                           file_name="SSBT_Adaptive_Baseline_History.csv", mime="text/csv")
+
+with tab_redundancy:
+    st.markdown("### Independent sensor redundancy and voting")
+    st.write(
+        "Sensor residuals are normalized by their own expected values, so displacement, strain and inclination are not compared in raw units. "
+        "A localized event is flagged when at least two of three independent measurement types on the same side show a threshold-exceeding residual in the same direction."
+    )
+    red1, red2 = st.columns(2)
+    red1.metric("Left-side votes", f"{left_vote_count}/3")
+    red2.metric("Right-side votes", f"{right_vote_count}/3")
+    redundancy_df = pd.DataFrame([
+        {"Side": "Left", "Displacement residual (%)": row_residual("D-L2"),
+         "Strain residual (%)": row_residual("SG-L"), "Inclination residual (%)": row_residual("I-L"),
+         "Votes": f"{left_vote_count}/3", "Result": "LOCAL ANOMALY SUSPECTED" if left_local_confirmed else "NO MAJORITY"},
+        {"Side": "Right", "Displacement residual (%)": row_residual("D-R2"),
+         "Strain residual (%)": row_residual("SG-R"), "Inclination residual (%)": row_residual("I-R"),
+         "Votes": f"{right_vote_count}/3", "Result": "LOCAL ANOMALY SUSPECTED" if right_local_confirmed else "NO MAJORITY"},
+    ])
+    st.dataframe(redundancy_df.style.format({"Displacement residual (%)": "{:+.2f}",
+                                               "Strain residual (%)": "{:+.2f}",
+                                               "Inclination residual (%)": "{:+.2f}"}),
+                 use_container_width=True, hide_index=True)
+    st.info("An isolated sensor fault should produce one-channel disagreement. A localized structural response should be corroborated by independent measurement types. If evidence is insufficient, the dashboard must report uncertainty rather than force a diagnosis.")
+
+with tab_fem:
+    st.markdown("### Simplified Euler–Bernoulli beam FEM — displacement, stress and strain")
+    st.write(
+        "This module solves the simplified cantilever using 2-DOF Euler–Bernoulli beam elements. "
+        "Bending moment is recovered from section equilibrium; bending stress and strain are then calculated from the section properties. "
+        "This remains a reference beam model, not a complete bridge or building FEM model."
+    )
+    mesh_elements = st.select_slider("Beam FEM elements", options=[2, 4, 8, 10, 20], value=10, key="beam_fem_elements")
+
+    def solve_cantilever_beam_fem(element_count, applied_force_n, youngs_modulus_pa):
+        """Solve a cantilever beam with Euler-Bernoulli elements and a tip point load."""
+        n = int(element_count)
+        le = BEAM_LENGTH_M / n
+        total_dofs = 2 * (n + 1)
+        global_k = np.zeros((total_dofs, total_dofs), dtype=float)
+        load_vector = np.zeros(total_dofs, dtype=float)
+        ke_base = youngs_modulus_pa * BEAM_I_M4 / le**3
+        ke = ke_base * np.array([
+            [12, 6*le, -12, 6*le],
+            [6*le, 4*le**2, -6*le, 2*le**2],
+            [-12, -6*le, 12, -6*le],
+            [6*le, 2*le**2, -6*le, 4*le**2],
+        ], dtype=float)
+        for e in range(n):
+            dofs = [2*e, 2*e+1, 2*(e+1), 2*(e+1)+1]
+            global_k[np.ix_(dofs, dofs)] += ke
+        load_vector[-2] = float(applied_force_n)
+        fixed_dofs = [0, 1]
+        free_dofs = [d for d in range(total_dofs) if d not in fixed_dofs]
+        displacement = np.zeros(total_dofs, dtype=float)
+        if applied_force_n > 0:
+            displacement[free_dofs] = np.linalg.solve(
+                global_k[np.ix_(free_dofs, free_dofs)], load_vector[free_dofs]
+            )
+        x_samples, v_samples = [], []
+        xi_values = np.linspace(0.0, 1.0, 16)
+        for e in range(n):
+            ue = displacement[[2*e, 2*e+1, 2*(e+1), 2*(e+1)+1]]
+            for j, xi in enumerate(xi_values):
+                if e > 0 and j == 0:
+                    continue
+                n1 = 1 - 3*xi**2 + 2*xi**3
+                n2 = le * (xi - 2*xi**2 + xi**3)
+                n3 = 3*xi**2 - 2*xi**3
+                n4 = le * (-xi**2 + xi**3)
+                v = n1*ue[0] + n2*ue[1] + n3*ue[2] + n4*ue[3]
+                x_samples.append(e*le + xi*le)
+                v_samples.append(v)
+        return np.asarray(x_samples), np.asarray(v_samples), float(displacement[-2])
+
+    force_n = float(load)
+    effective_e_pa = BEAM_E_PA * (float(stiffness) / 100.0)
+    fem_x, fem_v_m, fem_tip_m = solve_cantilever_beam_fem(mesh_elements, force_n, effective_e_pa)
+    moment_nm = force_n * (BEAM_LENGTH_M - fem_x)
+    stress_pa = moment_nm * BEAM_C_M / BEAM_I_M4
+    strain_micro = stress_pa / effective_e_pa * 1e6
+    analytical_tip_mm = (force_n * BEAM_LENGTH_M**3 / (3.0 * effective_e_pa * BEAM_I_M4)) * 1000.0
+    fem_tip_mm = fem_tip_m * 1000.0
+    fem_error_pct = abs(fem_tip_mm - analytical_tip_mm) / max(abs(analytical_tip_mm), 1e-12) * 100.0 if force_n > 0 else 0.0
+
+    mesh_rows = []
+    for n_elem in [2, 4, 8, 10, 20]:
+        _, _, tip_value_m = solve_cantilever_beam_fem(n_elem, force_n, effective_e_pa)
+        tip_value_mm = tip_value_m * 1000.0
+        mesh_error = abs(tip_value_mm - analytical_tip_mm) / max(abs(analytical_tip_mm), 1e-12) * 100.0 if force_n > 0 else 0.0
+        mesh_rows.append({"Elements": n_elem, "FEM tip deflection (mm)": tip_value_mm,
+                          "Analytical deflection (mm)": analytical_tip_mm, "Relative error (%)": mesh_error})
+    mesh_df = pd.DataFrame(mesh_rows)
+    st.markdown("#### FEM mesh-size comparison")
+    st.dataframe(mesh_df.style.format({"FEM tip deflection (mm)": "{:.8f}",
+                                       "Analytical deflection (mm)": "{:.8f}",
+                                       "Relative error (%)": "{:.3e}"}),
+                 use_container_width=True, hide_index=True)
+
+    fem_metrics = st.columns(5)
+    fem_metrics[0].metric("Applied force", f"{force_n:.0f} N")
+    fem_metrics[1].metric("Effective E", f"{effective_e_pa/1e9:.2f} GPa")
+    fem_metrics[2].metric("Max bending moment", f"{np.max(moment_nm):.2f} N·m")
+    fem_metrics[3].metric("Max bending stress", f"{np.max(stress_pa)/1e6:.3f} MPa")
+    fem_metrics[4].metric("Max bending strain", f"{np.max(strain_micro):.1f} µε")
+
+    fem_fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.10,
+                            subplot_titles=("Bending moment", "Bending stress", "Bending strain"))
+    fem_fig.add_trace(go.Scatter(x=fem_x, y=moment_nm, mode="lines", name="Moment (N·m)"), row=1, col=1)
+    fem_fig.add_trace(go.Scatter(x=fem_x, y=stress_pa/1e6, mode="lines", name="Stress (MPa)"), row=2, col=1)
+    fem_fig.add_trace(go.Scatter(x=fem_x, y=strain_micro, mode="lines", name="Strain (µε)"), row=3, col=1)
+    fem_fig.update_xaxes(title_text="Distance from fixed support (m)", row=3, col=1)
+    fem_fig.update_yaxes(title_text="N·m", row=1, col=1)
+    fem_fig.update_yaxes(title_text="MPa", row=2, col=1)
+    fem_fig.update_yaxes(title_text="µε", row=3, col=1)
+    fem_fig.update_layout(title="FEM beam internal response distribution", height=760, template="plotly_white")
+    st.plotly_chart(fem_fig, use_container_width=True)
+
+    def_fig = go.Figure()
+    def_fig.add_trace(go.Scatter(x=fem_x, y=fem_v_m*1000.0, mode="lines+markers", name="FEM displacement"))
+    def_fig.update_layout(title="FEM cantilever deflection shape", xaxis_title="Distance from fixed support (m)",
+                          yaxis_title="Deflection (mm)", template="plotly_white", height=360)
+    st.plotly_chart(def_fig, use_container_width=True)
+    d1, d2, d3 = st.columns(3)
+    d1.metric("FEM free-end deflection", f"{fem_tip_mm:.6f} mm")
+    d2.metric("Analytical free-end deflection", f"{analytical_tip_mm:.6f} mm")
+    d3.metric("FEM vs analytical error", f"{fem_error_pct:.3e}%")
+    st.caption(
+        f"Assumptions: L={BEAM_LENGTH_M:.2f} m, E={effective_e_pa/1e9:.2f} GPa after the selected stiffness scaling, "
+        f"I={BEAM_I_M4:.3e} m⁴, rectangular section {BEAM_WIDTH_M:.2f} m × {BEAM_DEPTH_M:.2f} m, "
+        f"{mesh_elements} Euler–Bernoulli beam elements and a tip load of {force_n:.0f} N. "
+        "Stress is recovered from M·c/I and strain from stress/E. This is a simplified beam FEM demonstration, not a full bridge or building analysis."
+    )
+
 with st.expander("About this simulation and its limitations"):
     st.write("""
     - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway. Building mode includes an independent left/right local-defect visual control and highlighted defect zone.
@@ -1125,7 +1446,10 @@ with st.expander("About this simulation and its limitations"):
     - Sensor fault and one-side structural-defect scenarios are controlled software injections for testing the diagnostic logic.
     - Manual sensor test mode lets the user select one channel, choose a fault type, set a magnitude or exact measured value, and edit the demonstration operating range.
     - Installation and calibration records are manually entered metadata held in session state and can be exported; they are not proof of physical installation and are not permanently stored without a database.
-    - The isolated-sensor versus corroborated-structure decision is a demonstration rule. The With vs Without Baseline Transfer experiment uses the same deterministic synthetic readings and reports false-alarm and detection rates only for the specified simulated conditions; it is not field accuracy. Real deployment requires sensor-specific calibration, redundancy design, validated structural models and engineering review.
+    - The isolated-sensor versus corroborated-structure decision uses a signed 2-of-3 independent-modality screening rule.
+    - The With vs Without Baseline Transfer experiment uses identical synthetic readings across several load and stiffness conditions; its false-alarm and missed-detection rates are conditional simulation results, not field accuracy.
+    - Temperature compensation and adaptive baseline updating use simplified, explicitly stated assumptions and synthetic samples.
+    - The stress/strain charts use a simplified cantilever beam FEM and section-recovery model, not a validated bridge or building FEM model. Real deployment requires sensor-specific calibration, material-specific thermal coefficients, validated structural models and engineering review.
     - The numerical calibration example is based on the simplified cantilever-beam simulation in the notebook, not a validated finite-element model of either displayed structure.
     - The NORMAL / ABNORMAL label is a demonstration of the selected 5% response-deviation rule, not a real-world bridge safety certification or structural diagnosis.
     """)
