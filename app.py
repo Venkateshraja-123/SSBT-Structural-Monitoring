@@ -41,7 +41,7 @@ st.markdown("""
 
 st.info("Academic simulation only. Sensor readings are synthetic, and 3D deformation is exaggerated for demonstration. This is not a validated structural model and must not be used for real bridge/building safety decisions.")
 with st.expander("How to use this dashboard"):
-    st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**. At 100% stiffness, normal load produces only a small expected bend.\n3. Observe the illustrative 3D deformation and S1–S6 simulated readings.\n4. Compare the transferred baseline with the current simulated response.\n5. Review monitoring history and download its CSV.")
+    st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**. Load increases the visible bending/sway; lower stiffness increases it strongly. The 3D movement is deliberately exaggerated for demonstration.\n3. Observe the illustrative 3D deformation and S1–S6 simulated readings.\n4. Compare the transferred baseline with the current simulated response.\n5. Review monitoring history and download its CSV.")
 
 # Controls
 with st.sidebar:
@@ -131,7 +131,8 @@ def add_vehicle(fig, x, y, z, kind):
         mode="markers", marker=dict(size=4,color="#111827"), showlegend=False, hoverinfo="skip"))
 
 def make_bridge():
-    bend = 0.08 * (load / 2000.0) * (100.0 / stiffness) if load > 0 else 0.0
+    # Strong, clearly visible demonstration bending. Display scale is intentionally exaggerated.
+    bend = 0.40 * (load / 2000.0) * (100.0 / stiffness) if load > 0 else 0.0
     x = np.linspace(0,100,120)
     y = np.linspace(-7,7,22)
     X,Y = np.meshgrid(x,y)
@@ -211,7 +212,7 @@ def make_bridge():
         hovertemplate="Sensor %{text}<extra></extra>"))
 
     fig.update_layout(
-        title="SSBT – Interactive 3D Bridge Deformation",
+        title=f"SSBT – Bridge | Load {load_pct}% ({load} N) | Stiffness {stiffness}% | Visual bend {bend:.1f} m",
         height=720, paper_bgcolor="#10243A", font=dict(color="white"),
         scene=dict(bgcolor="#B9D9EB",
             xaxis=dict(title="Length (m)",range=[-10,110]),
@@ -230,7 +231,8 @@ def make_building():
     floors = int(total_h / floor_h)
     # A display-only response: at full stiffness sway is subtle; loss of stiffness
     # increases lateral movement strongly. Zero stiffness is excluded by the UI.
-    sway_max = 0.12 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
+    # Strong, clearly visible demonstration sway; not a real structural prediction.
+    sway_max = 0.60 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
 
     def offset(z):
         return sway_max * (z / total_h) ** 2
@@ -327,7 +329,7 @@ def make_building():
         marker=dict(size=8,color=sensor_colors),text=[f"S{i}" for i in range(1,7)],
         textposition="middle right",showlegend=False,hoverinfo="skip"))
 
-    fig.update_layout(title="SSBT – Burj Khalifa-Inspired Skyscraper Digital Twin | Morning Scene",
+    fig.update_layout(title=f"SSBT – Burj Khalifa-Inspired Building | Load {load_pct}% ({load} N) | Stiffness {stiffness}% | Visual sway {sway_max:.1f} m",
         height=820,paper_bgcolor="#10243A",font=dict(color="white"),
         scene=dict(bgcolor="#B9D9EB",
             xaxis=dict(visible=False,range=[-35,45]),
@@ -341,11 +343,11 @@ st.markdown("## 1. Interactive 3D Digital Twin")
 if structure == "🌉 Bridge":
     visual_fig, visual_deformation = make_bridge()
     st.plotly_chart(visual_fig, use_container_width=True, key="bridge_3d")
-    st.caption(f"Bridge visual bending indicator: {visual_deformation:.2f} m (deliberately exaggerated; not a physical bridge prediction).")
+    st.caption(f"Bridge visual bending indicator: {visual_deformation:.2f} m (deliberately exaggerated so slider changes are visible; not a physical bridge prediction).")
 else:
     visual_fig, visual_deformation = make_building()
     st.plotly_chart(visual_fig, use_container_width=True, key="building_3d")
-    st.caption(f"Building visual deformation indicator: {visual_deformation:.2f} m (illustrative only; not a validated building FEM result).")
+    st.caption(f"Building visual sway indicator: {visual_deformation:.2f} m (deliberately exaggerated so slider changes are visible; not a validated building FEM result).")
 
 # Stage transfer
 st.markdown("## 2. Construction → Commissioning → Operation")
@@ -424,7 +426,7 @@ else:
 with st.expander("About this simulation and its limitations"):
     st.write("""
     - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway.
-    - Bridge and building deformation is a visual indicator with a deliberately selected display scale; at 100% stiffness it remains very small under normal loads, while reduced stiffness increases the visible response. It is not a physical prediction.
+    - Bridge and building deformation uses an intentionally exaggerated display scale so the controls produce clearly visible motion. It is not a physical prediction. It is not a physical prediction.
     - Sensor values are synthetic simulated readings with fixed small noise factors; no physical sensors are connected.
     - The numerical calibration example is based on the simplified cantilever-beam simulation in the notebook, not a validated finite-element model of either displayed structure.
     - The NORMAL / ABNORMAL label is a demonstration of the selected 5% response-deviation rule, not a real-world bridge safety certification or structural diagnosis.
