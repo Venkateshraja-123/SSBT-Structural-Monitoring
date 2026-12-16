@@ -41,7 +41,7 @@ st.markdown("""
 
 st.info("Academic simulation only. Sensor readings are synthetic, and 3D deformation is exaggerated for demonstration. This is not a validated structural model and must not be used for real bridge/building safety decisions.")
 with st.expander("How to use this dashboard"):
-    st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**. Load increases the visible bending/sway; lower stiffness increases it strongly. The 3D movement is deliberately exaggerated for demonstration.\n3. Observe the illustrative 3D deformation and S1–S6 simulated readings.\n4. Compare the transferred baseline with the current simulated response.\n5. Review monitoring history and download its CSV.")
+    st.markdown("1. Choose **Bridge** or **Building** in the sidebar.\n2. Adjust **Applied Load (%)** and **Structural Stiffness (%)**.\n3. Select a **Sensor / structural test scenario** to inject a synthetic sensor fault or one-side structural response.\n4. Observe the 3D model, sensor-health table and structural-health status.\n5. Review monitoring history and download the CSV reports.")
 
 # Controls
 with st.sidebar:
@@ -50,8 +50,21 @@ with st.sidebar:
     load_pct = st.slider("Applied Load (%)", min_value=0, max_value=100, value=25, step=5)
     load = int(load_pct * 20)  # 100% demo load = 2000 N
     stiffness = st.slider("Structural Stiffness (%)", min_value=5, max_value=100, value=100, step=5)
+    test_scenario = st.selectbox(
+        "Sensor / structural test scenario",
+        [
+            "Normal operation",
+            "Single sensor spike (D-L2)",
+            "Single sensor drift (D-L2)",
+            "Localized structural defect (left side)",
+            "Localized structural defect (right side)",
+        ],
+        index=0,
+        help="Select a synthetic test case to verify whether the dashboard separates an isolated sensor fault from a corroborated one-side structural response."
+    )
     st.markdown("---")
     st.caption("Stiffness slider minimum is 5% (zero stiffness means loss of structural stability and is not represented as an ordinary operating condition). At 100% stiffness, the structure is intact: applied load causes only a small normal deflection. Lower stiffness increases deflection under the same load.")
+    st.caption("The selected sensor / defect scenario changes synthetic test data only; no physical sensors are connected.")
 
 # SSBT calculation (same simple load-adjusted comparison used in notebook)
 expected = BASELINE * load / 500.0
@@ -64,7 +77,7 @@ if "history" not in st.session_state:
     st.session_state.history = []
 if "last_state" not in st.session_state:
     st.session_state.last_state = None
-state = (structure, int(load_pct), int(load), int(stiffness))
+state = (structure, int(load_pct), int(load), int(stiffness), test_scenario)
 if state != st.session_state.last_state:
     st.session_state.history.append({
         "Reading": len(st.session_state.history) + 1,
@@ -72,6 +85,7 @@ if state != st.session_state.last_state:
         "Load (%)": int(load_pct),
         "Load (N)": int(load),
         "Stiffness (%)": int(stiffness),
+        "Test Scenario": test_scenario,
         "Transferred Baseline (mm)": round(expected, 4),
         "Current Response (mm)": round(current, 4),
         "Deviation (%)": round(deviation, 2),
@@ -131,14 +145,36 @@ def add_vehicle(fig, x, y, z, kind):
         mode="markers", marker=dict(size=4,color="#111827"), showlegend=False, hoverinfo="skip"))
 
 def make_bridge():
-    # Strong, clearly visible demonstration bending. Display scale is intentionally exaggerated.
-    bend = 0.40 * (load / 2000.0) * (100.0 / stiffness) if load > 0 else 0.0
+    bend = 0.08 * (load / 2000.0) * (100.0 / stiffness) if load > 0 else 0.0
     x = np.linspace(0,100,120)
     y = np.linspace(-7,7,22)
     X,Y = np.meshgrid(x,y)
     shape = np.sin(np.pi*x/100)
     deck = 9 - bend*shape
-    Z = np.tile(deck,(len(y),1))
+
+    # Side-localized deformation is a deliberately exaggerated visual test.
+    # It is activated only for the one-side structural-defect scenarios.
+    local_amp = 0.0
+    local_side = None
+    if test_scenario == "Localized structural defect (left side)" and load > 0:
+        local_amp = 0.55 * (load / 2000.0) * (100.0 / stiffness)
+        local_side = "left"
+    elif test_scenario == "Localized structural defect (right side)" and load > 0:
+        local_amp = 0.55 * (load / 2000.0) * (100.0 / stiffness)
+        local_side = "right"
+
+    def local_surface_drop(y_value):
+        if local_side is None:
+            side_factor = 0.0
+        elif local_side == "left":
+            side_factor = np.clip(-np.asarray(y_value) / 7.0, 0.0, 1.0)
+        else:
+            side_factor = np.clip(np.asarray(y_value) / 7.0, 0.0, 1.0)
+        longitudinal_factor = np.exp(-((x - 50.0) / 19.0) ** 2)
+        return local_amp * np.asarray(side_factor) * longitudinal_factor
+
+    Ygrid = np.tile(y[:, None], (1, len(x)))
+    Z = np.tile(deck, (len(y), 1)) - local_surface_drop(Ygrid)
     fig = go.Figure()
 
     sx,sy = np.meshgrid(np.linspace(-15,115,25),np.linspace(-35,35,25))
@@ -152,16 +188,19 @@ def make_bridge():
         showscale=False,hoverinfo="skip"))
 
     for lane in [-4.5,0,4.5]:
-        fig.add_trace(go.Scatter3d(x=x,y=np.full_like(x,lane),z=deck+0.05,mode="lines",
+        lane_deck = deck - local_surface_drop(np.full_like(x, lane))
+        fig.add_trace(go.Scatter3d(x=x,y=np.full_like(x,lane),z=lane_deck+0.05,mode="lines",
             line=dict(color="white",width=3,dash="dash"),showlegend=False,hoverinfo="skip"))
 
     for side in [-1,1]:
-        fig.add_trace(go.Scatter3d(x=x,y=np.full_like(x,side*7),z=deck-0.5,mode="lines",
+        edge_drop = local_surface_drop(np.full_like(x, side*7))
+        edge_deck = deck - edge_drop
+        fig.add_trace(go.Scatter3d(x=x,y=np.full_like(x,side*7),z=edge_deck-0.5,mode="lines",
             line=dict(color="#475569",width=15),showlegend=False,hoverinfo="skip"))
-        fig.add_trace(go.Scatter3d(x=x,y=np.full_like(x,side*7),z=deck+0.7,mode="lines",
+        fig.add_trace(go.Scatter3d(x=x,y=np.full_like(x,side*7),z=edge_deck+0.7,mode="lines",
             line=dict(color="#E2E8F0",width=7),showlegend=False,hoverinfo="skip"))
         for px in range(0,101,5):
-            pz=np.interp(px,x,deck)
+            pz=np.interp(px,x,edge_deck)
             fig.add_trace(go.Scatter3d(x=[px,px],y=[side*7,side*7],z=[pz-0.4,pz+0.7],
                 mode="lines",line=dict(color="#CBD5E1",width=4),showlegend=False,hoverinfo="skip"))
 
@@ -200,8 +239,10 @@ def make_bridge():
         positions=np.linspace(12,88,count)
         kinds=["BUS","CAR","LORRY","CAR","BUS","CAR","LORRY"]
         for i,vx in enumerate(positions):
-            vz=np.interp(vx,x,deck)+0.15
-            add_vehicle(fig,vx,-2 if i%2==0 else 2,vz,kinds[i])
+            vehicle_y = -2 if i % 2 == 0 else 2
+            vehicle_deck = deck - local_surface_drop(np.full_like(x, vehicle_y))
+            vz=np.interp(vx,x,vehicle_deck)+0.15
+            add_vehicle(fig,vx,vehicle_y,vz,kinds[i])
 
     # Sensor markers
     sensor_z=np.interp(SENSOR_X,x,deck)+0.8
@@ -212,7 +253,7 @@ def make_bridge():
         hovertemplate="Sensor %{text}<extra></extra>"))
 
     fig.update_layout(
-        title=f"SSBT – Bridge | Load {load_pct}% ({load} N) | Stiffness {stiffness}% | Visual bend {bend:.1f} m",
+        title="SSBT – Interactive 3D Bridge Deformation",
         height=720, paper_bgcolor="#10243A", font=dict(color="white"),
         scene=dict(bgcolor="#B9D9EB",
             xaxis=dict(title="Length (m)",range=[-10,110]),
@@ -231,8 +272,7 @@ def make_building():
     floors = int(total_h / floor_h)
     # A display-only response: at full stiffness sway is subtle; loss of stiffness
     # increases lateral movement strongly. Zero stiffness is excluded by the UI.
-    # Strong, clearly visible demonstration sway; not a real structural prediction.
-    sway_max = 0.60 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
+    sway_max = 0.12 * (load / 2000.0) * (100.0 / max(float(stiffness), 5.0))
 
     def offset(z):
         return sway_max * (z / total_h) ** 2
@@ -329,7 +369,7 @@ def make_building():
         marker=dict(size=8,color=sensor_colors),text=[f"S{i}" for i in range(1,7)],
         textposition="middle right",showlegend=False,hoverinfo="skip"))
 
-    fig.update_layout(title=f"SSBT – Burj Khalifa-Inspired Building | Load {load_pct}% ({load} N) | Stiffness {stiffness}% | Visual sway {sway_max:.1f} m",
+    fig.update_layout(title="SSBT – Burj Khalifa-Inspired Skyscraper Digital Twin | Morning Scene",
         height=820,paper_bgcolor="#10243A",font=dict(color="white"),
         scene=dict(bgcolor="#B9D9EB",
             xaxis=dict(visible=False,range=[-35,45]),
@@ -343,11 +383,11 @@ st.markdown("## 1. Interactive 3D Digital Twin")
 if structure == "🌉 Bridge":
     visual_fig, visual_deformation = make_bridge()
     st.plotly_chart(visual_fig, use_container_width=True, key="bridge_3d")
-    st.caption(f"Bridge visual bending indicator: {visual_deformation:.2f} m (deliberately exaggerated so slider changes are visible; not a physical bridge prediction).")
+    st.caption(f"Bridge visual bending indicator: {visual_deformation:.2f} m (deliberately exaggerated; not a physical bridge prediction).")
 else:
     visual_fig, visual_deformation = make_building()
     st.plotly_chart(visual_fig, use_container_width=True, key="building_3d")
-    st.caption(f"Building visual sway indicator: {visual_deformation:.2f} m (deliberately exaggerated so slider changes are visible; not a validated building FEM result).")
+    st.caption(f"Building visual deformation indicator: {visual_deformation:.2f} m (illustrative only; not a validated building FEM result).")
 
 # Stage transfer
 st.markdown("## 2. Construction → Commissioning → Operation")
@@ -390,8 +430,203 @@ sensor_fig.update_layout(title="Baseline vs Current Sensor Readings",barmode="gr
     xaxis_title="Sensor",yaxis_title="Deflection (mm)",height=400,template="plotly_white")
 st.plotly_chart(sensor_fig,use_container_width=True)
 
+# Sensor fault versus structural-defect verification
+st.markdown("## 4. Sensor Health vs Structural Health Verification")
+st.caption(
+    "This synthetic test uses independent displacement, strain and inclination channels. "
+    "An isolated channel outlier is flagged as a possible sensor fault; a same-side response "
+    "confirmed by multiple measurement types is flagged as a possible structural anomaly."
+)
+
+sensor_x_local = np.array([20.0, 50.0, 80.0])
+profile_local = np.sin(np.pi * sensor_x_local / 100.0)
+load_factor_local = load / 500.0 if load > 0 else 0.0
+stiffness_factor_local = 100.0 / float(stiffness)
+
+# Expected values account for the selected load and global stiffness setting.
+left_disp_expected = BASELINE * load_factor_local * profile_local * stiffness_factor_local
+right_disp_expected = BASELINE * load_factor_local * profile_local * stiffness_factor_local
+left_strain_expected = 120.0 * load_factor_local * stiffness_factor_local  # microstrain
+right_strain_expected = 120.0 * load_factor_local * stiffness_factor_local
+left_tilt_expected = 0.050 * load_factor_local * stiffness_factor_local  # mrad
+right_tilt_expected = 0.050 * load_factor_local * stiffness_factor_local
+
+# Small deterministic variation represents ordinary measurement noise.
+left_disp_measured = left_disp_expected * np.array([0.998, 1.003, 0.996])
+right_disp_measured = right_disp_expected * np.array([1.002, 0.997, 1.004])
+left_strain_measured = left_strain_expected * 1.002
+right_strain_measured = right_strain_expected * 0.998
+left_tilt_measured = left_tilt_expected * 0.997
+right_tilt_measured = right_tilt_expected * 1.003
+
+# Fault injection: one channel is changed while independent local channels remain normal.
+if load > 0 and test_scenario == "Single sensor spike (D-L2)":
+    left_disp_measured[1] = left_disp_expected[1] * 1.80
+elif load > 0 and test_scenario == "Single sensor drift (D-L2)":
+    left_disp_measured[1] = left_disp_expected[1] * 1.20
+
+# Structural-defect injection: multiple independent measurements on one side respond together.
+if load > 0 and test_scenario == "Localized structural defect (left side)":
+    left_disp_measured[1] = left_disp_expected[1] * 1.35
+    left_strain_measured = left_strain_expected * 1.30
+    left_tilt_measured = left_tilt_expected * 1.25
+elif load > 0 and test_scenario == "Localized structural defect (right side)":
+    right_disp_measured[1] = right_disp_expected[1] * 1.35
+    right_strain_measured = right_strain_expected * 1.30
+    right_tilt_measured = right_tilt_expected * 1.25
+
+sensor_rows = []
+def add_sensor_row(sensor_id, side, sensor_type, unit, expected_value, measured_value):
+    residual = ((measured_value - expected_value) / abs(expected_value) * 100.0
+                if abs(expected_value) > 1e-12 else np.nan)
+    sensor_rows.append({
+        "Sensor": sensor_id,
+        "Side": side,
+        "Type": sensor_type,
+        "Expected": float(expected_value),
+        "Measured": float(measured_value),
+        "Unit": unit,
+        "Residual (%)": residual,
+    })
+
+for idx, pos in enumerate(sensor_x_local):
+    add_sensor_row(f"D-L{idx+1}", "Left", f"Displacement @ {pos:.0f} m", "mm",
+                   left_disp_expected[idx], left_disp_measured[idx])
+for idx, pos in enumerate(sensor_x_local):
+    add_sensor_row(f"D-R{idx+1}", "Right", f"Displacement @ {pos:.0f} m", "mm",
+                   right_disp_expected[idx], right_disp_measured[idx])
+add_sensor_row("SG-L", "Left", "Strain gauge", "µε", left_strain_expected, left_strain_measured)
+add_sensor_row("SG-R", "Right", "Strain gauge", "µε", right_strain_expected, right_strain_measured)
+add_sensor_row("I-L", "Left", "Inclinometer", "mrad", left_tilt_expected, left_tilt_measured)
+add_sensor_row("I-R", "Right", "Inclinometer", "mrad", right_tilt_expected, right_tilt_measured)
+
+sensor_health_df = pd.DataFrame(sensor_rows)
+SENSOR_DIAGNOSTIC_LIMIT = 10.0  # Demonstration threshold only; not a field alarm limit.
+sensor_health_df["Residual (%)"] = sensor_health_df["Residual (%)"].round(2)
+
+# Determine whether a local response is corroborated by different sensor types.
+def row_residual(sensor_id):
+    match = sensor_health_df.loc[sensor_health_df["Sensor"] == sensor_id, "Residual (%)"]
+    return float(match.iloc[0]) if not match.empty and pd.notna(match.iloc[0]) else 0.0
+
+left_local_residuals = [row_residual("D-L2"), row_residual("SG-L"), row_residual("I-L")]
+right_local_residuals = [row_residual("D-R2"), row_residual("SG-R"), row_residual("I-R")]
+left_local_confirmed = load > 0 and all(v > SENSOR_DIAGNOSTIC_LIMIT for v in left_local_residuals)
+right_local_confirmed = load > 0 and all(v > SENSOR_DIAGNOSTIC_LIMIT for v in right_local_residuals)
+
+# A single displacement channel that disagrees with same-location independent channels
+# and neighbouring displacement channels is a suspected sensor fault, not a confirmed defect.
+left_neighbours_ok = abs(row_residual("D-L1")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("D-L3")) <= SENSOR_DIAGNOSTIC_LIMIT
+right_neighbours_ok = abs(row_residual("D-R1")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("D-R3")) <= SENSOR_DIAGNOSTIC_LIMIT
+left_independent_ok = abs(row_residual("SG-L")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("I-L")) <= SENSOR_DIAGNOSTIC_LIMIT
+right_independent_ok = abs(row_residual("SG-R")) <= SENSOR_DIAGNOSTIC_LIMIT and abs(row_residual("I-R")) <= SENSOR_DIAGNOSTIC_LIMIT
+isolated_fault_sensors = []
+if load > 0 and abs(row_residual("D-L2")) > SENSOR_DIAGNOSTIC_LIMIT and left_neighbours_ok and left_independent_ok and not left_local_confirmed:
+    isolated_fault_sensors.append("D-L2")
+if load > 0 and abs(row_residual("D-R2")) > SENSOR_DIAGNOSTIC_LIMIT and right_neighbours_ok and right_independent_ok and not right_local_confirmed:
+    isolated_fault_sensors.append("D-R2")
+
+# Assign channel health separately from structural condition.
+health_labels = []
+for row in sensor_rows:
+    sid = row["Sensor"]
+    residual = row["Residual (%)"]
+    if load == 0:
+        label = "NOT ASSESSED"
+    elif (sid in isolated_fault_sensors):
+        label = "FAULT SUSPECTED"
+    elif ((sid in {"D-L2", "SG-L", "I-L"} and left_local_confirmed) or
+          (sid in {"D-R2", "SG-R", "I-R"} and right_local_confirmed)):
+        label = "HEALTHY — RESPONSE CORROBORATED"
+    else:
+        label = "HEALTHY"
+    health_labels.append(label)
+sensor_health_df["Sensor Health"] = health_labels
+
+if load == 0:
+    sensor_structural_status = "NO LOAD — NOT ASSESSED"
+    sensor_action = "Apply a non-zero test load before assessing sensor response or structural behaviour."
+elif left_local_confirmed:
+    sensor_structural_status = "LOCAL STRUCTURAL ANOMALY SUSPECTED — LEFT SIDE"
+    sensor_action = "Several independent left-side measurements agree. Flag the local response for engineering review; do not label it as a sensor fault solely because the right side is normal."
+elif right_local_confirmed:
+    sensor_structural_status = "LOCAL STRUCTURAL ANOMALY SUSPECTED — RIGHT SIDE"
+    sensor_action = "Several independent right-side measurements agree. Flag the local response for engineering review; do not label it as a sensor fault solely because the left side is normal."
+elif isolated_fault_sensors:
+    sensor_structural_status = "SENSOR FAULT SUSPECTED — STRUCTURAL DEFECT NOT CONFIRMED"
+    sensor_action = "Temporarily mark the isolated channel as suspect, check its wiring and calibration, and verify it with an independent instrument before using it for structural decisions."
+elif status == "ABNORMAL":
+    sensor_structural_status = "GLOBAL STRUCTURAL RESPONSE ABOVE BASELINE"
+    sensor_action = "The response is elevated consistently with the selected reduced stiffness. Review the global structural response; the synthetic channels themselves do not indicate an isolated sensor fault."
+else:
+    sensor_structural_status = "NORMAL — NO SIMULATED FAULT DETECTED"
+    sensor_action = "Continue routine simulated monitoring and periodically verify calibration and data quality."
+
+h1, h2 = st.columns([1.15, 1])
+with h1:
+    st.markdown("### Sensor health")
+    if load == 0:
+        st.info("Sensor condition cannot be assessed at zero load in this test.")
+    elif isolated_fault_sensors:
+        st.error("Fault suspected in: " + ", ".join(isolated_fault_sensors))
+    elif left_local_confirmed or right_local_confirmed:
+        st.success("Sensors are mutually consistent with a localized structural response.")
+    else:
+        st.success("All simulated sensor channels are within the sensor-health check limits.")
+with h2:
+    st.markdown("### Structural health")
+    if "SUSPECTED" in sensor_structural_status or "ABOVE BASELINE" in sensor_structural_status:
+        st.warning(sensor_structural_status)
+    elif load == 0:
+        st.info(sensor_structural_status)
+    else:
+        st.success(sensor_structural_status)
+
+st.markdown("#### Independent sensor readings")
+st.dataframe(
+    sensor_health_df.style.format({"Expected": "{:.4f}", "Measured": "{:.4f}", "Residual (%)": "{:+.2f}"}),
+    use_container_width=True,
+    hide_index=True
+)
+
+resid_fig = go.Figure()
+bar_colors = ["#DC2626" if label == "FAULT SUSPECTED" else ("#D97706" if abs(float(resid)) > SENSOR_DIAGNOSTIC_LIMIT else "#16A34A")
+              for label, resid in zip(sensor_health_df["Sensor Health"], sensor_health_df["Residual (%)"].fillna(0))]
+resid_fig.add_trace(go.Bar(
+    x=sensor_health_df["Sensor"],
+    y=sensor_health_df["Residual (%)"].fillna(0),
+    marker_color=bar_colors,
+    text=[f"{v:+.1f}%" for v in sensor_health_df["Residual (%)"].fillna(0)],
+    textposition="outside",
+    name="Sensor residual"
+))
+resid_fig.add_hline(y=SENSOR_DIAGNOSTIC_LIMIT, line_dash="dash", line_color="#D97706", annotation_text="+10% demo check")
+resid_fig.add_hline(y=-SENSOR_DIAGNOSTIC_LIMIT, line_dash="dash", line_color="#D97706", annotation_text="-10% demo check")
+resid_fig.update_layout(
+    title="Sensor residual by channel (measured vs load/stiffness-adjusted expected)",
+    xaxis_title="Sensor channel", yaxis_title="Residual (%)", template="plotly_white", height=390
+)
+st.plotly_chart(resid_fig, use_container_width=True)
+st.info("**Recommended action:** " + sensor_action)
+if structure == "🏢 Building" and test_scenario.startswith("Localized structural defect"):
+    st.caption("The selected one-side defect is injected into the diagnostic sensor data. The Building 3D scene continues to show its global illustrative sway; local building-defect geometry is not modelled in this version.")
+
+st.caption(
+    "Decision logic for this demonstration: an isolated outlier with normal neighbouring and independent channels is marked SENSOR FAULT SUSPECTED. "
+    "A local displacement change corroborated by strain and inclination on the same side is marked LOCAL STRUCTURAL ANOMALY SUSPECTED. "
+    "The 10% sensor check is an illustrative software threshold, not a real sensor specification or bridge safety limit."
+)
+
+sensor_csv = sensor_health_df.to_csv(index=False).encode("utf-8")
+st.download_button(
+    "⬇️ Download Sensor Health Test CSV",
+    data=sensor_csv,
+    file_name="SSBT_Sensor_Health_Test.csv",
+    mime="text/csv"
+)
+
 # Deflection comparison
-st.markdown("## 4. SSBT Detection & Response")
+st.markdown("## 5. SSBT Detection & Response")
 r1,r2,r3=st.columns(3)
 r1.metric("Transferred baseline",f"{expected:.4f} mm")
 r2.metric("Current simulated response",f"{current:.4f} mm")
@@ -405,7 +640,7 @@ response_fig.update_layout(title="SSBT Baseline Comparison",yaxis_title="Deflect
 st.plotly_chart(response_fig,use_container_width=True)
 
 # History
-st.markdown("## 5. Monitoring History")
+st.markdown("## 6. Monitoring History")
 history_df=pd.DataFrame(st.session_state.history)
 if not history_df.empty:
     st.dataframe(history_df,use_container_width=True,hide_index=True)
@@ -426,8 +661,10 @@ else:
 with st.expander("About this simulation and its limitations"):
     st.write("""
     - The Bridge option uses the notebook-derived stylized 3D cable-stayed bridge visualization; the Building option is a Burj Khalifa-inspired stepped skyscraper scene with illustrative lateral sway.
-    - Bridge and building deformation uses an intentionally exaggerated display scale so the controls produce clearly visible motion. It is not a physical prediction. It is not a physical prediction.
-    - Sensor values are synthetic simulated readings with fixed small noise factors; no physical sensors are connected.
+    - Bridge and building deformation is a visual indicator with a deliberately selected display scale; at 100% stiffness it remains very small under normal loads, while reduced stiffness increases the visible response. It is not a physical prediction.
+    - Sensor values are synthetic simulated readings; no physical sensors are connected.
+    - Sensor fault and one-side structural-defect scenarios are controlled software injections for testing the diagnostic logic.
+    - The isolated-sensor versus corroborated-structure decision is a demonstration rule; real deployment requires sensor-specific calibration, redundancy design, validated structural models and engineering review.
     - The numerical calibration example is based on the simplified cantilever-beam simulation in the notebook, not a validated finite-element model of either displayed structure.
     - The NORMAL / ABNORMAL label is a demonstration of the selected 5% response-deviation rule, not a real-world bridge safety certification or structural diagnosis.
     """)
